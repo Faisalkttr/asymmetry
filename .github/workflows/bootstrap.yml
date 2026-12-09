@@ -1,0 +1,16 @@
+name: bootstrap
+on: {workflow_dispatch: }
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - run: python jobs/bootstrap.py
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+          SEC_UA: ${{ secrets.SEC_UA }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
