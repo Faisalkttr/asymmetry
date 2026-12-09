@@ -8,26 +8,34 @@ from asymx.universe import latest_shares, operating_quarters, qualifies, SHELL_S
 
 def main():
     sec = SEC(S.sec_ua)
-    d = date.today()
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
+
+    # Walk back to the most recent published SEC daily index (it appears late US evening).
+    idx_rows = []
+    for back in range(0, 6):
+        d = date.today() - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        try:
+            idx_rows = sec.daily_index(d)
+            break
+        except Exception:
+            continue
     new_filing_ciks = set()
-    try:
-        for row in sec.daily_index(d):
-            acc = row["path"].split("/")[-1].replace(".txt", "")
-            store.upsert_filing(S.neon_dsn, acc, row["cik"], row["form"], row["filed"],
-                                "https://www.sec.gov/Archives/" + row["path"])
-            if row["form"] in ("10-K", "10-Q"):
-                new_filing_ciks.add(row["cik"])
-    except Exception as e:
-        print("daily index skipped:", e)
+    for row in idx_rows:
+        acc = row["path"].split("/")[-1].replace(".txt", "")
+        store.upsert_filing(S.neon_dsn, acc, row["cik"], row["form"], row["filed"],
+                            "https://www.sec.gov/Archives/" + row["path"])
+        if row["form"] in ("10-K", "10-Q"):
+            new_filing_ciks.add(row["cik"])
+    if not idx_rows:
+        print("no recent SEC index found (will retry next run)")
 
     with store.conn(S.neon_dsn) as c:
         active = c.execute("SELECT cik,ticker FROM companies WHERE active ORDER BY ticker").fetchall()
         cands = c.execute("SELECT cik,ticker FROM companies WHERE NOT active ORDER BY ticker").fetchall()
         n_active = len(active)
 
-    refresh = active[date.today().toordinal() % 2::2]      # half the universe per day
+    refresh = active[date.today().toordinal() % 2::2]     # half the universe per day
     cand_budget = max(S.price_budget - len(refresh), 0)
     check = cands[:cand_budget]
     px = twelvedata_eod([r["ticker"] for r in refresh] + [r["ticker"] for r in check])
