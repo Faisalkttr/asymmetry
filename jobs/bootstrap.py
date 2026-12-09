@@ -1,0 +1,22 @@
+from datetime import date
+from asymx.config import S
+from asymx import store
+from asymx.ingest.sec import SEC
+from asymx.ingest.fred import SERIES, observations
+
+def main():
+    assert S.neon_dsn, "Set NEON_DSN"
+    store.init_schema(S.neon_dsn)
+    sec = SEC(S.sec_ua)
+    n = 0
+    for cik, name, tkr, exch in sec.tickers():
+        if exch in ("NYSE", "Nasdaq") and tkr:
+            store.upsert_company(S.neon_dsn, str(cik), tkr, name, None, exch, active=False)
+            n += 1
+    for sid in SERIES:
+        observations(sid, str(date.today()))
+    print(f"Bootstrap done. Candidates seeded: {n}")
+    print(store.counts(S.neon_dsn))
+
+if __name__ == "__main__":
+    main()

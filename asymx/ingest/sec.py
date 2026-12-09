@@ -1,0 +1,51 @@
+import time, requests
+from datetime import date
+
+class SEC:
+    """Fair-access: <=10 req/s aggregate; self-limit 5 req/s. UA MUST contain a contact email."""
+    def __init__(self, user_agent: str):
+        assert "@" in user_agent, "SEC requires a real contact email in User-Agent (403 otherwise)"
+        self.s = requests.Session()
+        self.s.headers.update({"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"})
+        self._last = 0.0
+    def _get(self, url):
+        w = 0.2 - (time.monotonic() - self._last)
+        if w > 0: time.sleep(w)
+        for attempt in range(4):
+            r = self.s.get(url, timeout=40); self._last = time.monotonic()
+            if r.status_code in (429, 503): time.sleep(2 * (attempt + 1)); continue
+            r.raise_for_status(); return r
+        raise RuntimeError(f"SEC retries exhausted: {url}")
+    def tickers(self):
+        return self._get("https://www.sec.gov/files/company_tickers_exchange.json").json()["data"]
+    def submissions(self, cik):
+        return self._get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json").json()
+    def companyfacts(self, cik):
+        return self._get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json").json()
+    def daily_index(self, d: date):
+        q = (d.month - 1) // 3 + 1
+        url = f"https://www.sec.gov/Archives/edgar/daily-index/{d.year}/QTR{q}/master.{d:%Y%m%d}.idx"
+        r = self._get(url)
+        return [dict(zip(("cik","name","form","filed","path"), p))
+                for l in r.text.splitlines() if len(p := l.split("|")) == 5 and p[0].isdigit()]
+
+TAGS = ["Revenues","RevenueFromContractWithCustomerExcludingAssessedTax","GrossProfit",
+        "OperatingIncomeLoss","NetIncomeLoss","NetCashProvidedByUsedInOperatingActivities",
+        "PaymentsToAcquirePropertyPlantAndEquipment","ShareBasedCompensation",
+        "CashAndCashEquivalentsAtCarryingValue","LongTermDebtNoncurrent","InterestExpense",
+        "AccountsReceivableNetCurrent","InventoryNet","ContractWithCustomerLiabilityCurrent",
+        "ResearchAndDevelopmentExpense","CommonStockSharesOutstanding"]
+
+def facts_rows(cik, cf):
+    out = []
+    for ns, tags in cf.get("facts", {}).items():
+        for tag in TAGS:
+            for unit, entries in tags.get(tag, {}).get("units", {}).items():
+                for e in entries:
+                    if e.get("form") in ("10-Q","10-K") and "end" in e and "filed" in e:
+                        out.append(dict(cik=cik, tag=tag, val=e["val"], unit=unit,
+                            period_end=e["end"], fy=e.get("fy"), fp=e.get("fp"), form=e["form"],
+                            accession=e.get("accn"), filed=e["filed"],
+                            source_url=f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json",
+                            kind="reported", confidence=1.0))
+    return out

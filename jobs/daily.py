@@ -1,0 +1,60 @@
+from datetime import date, timedelta
+from asymx.config import S
+from asymx import store
+from asymx.ingest.sec import SEC, facts_rows
+from asymx.ingest.prices import twelvedata_eod, adv_dollar
+from asymx.ingest.fred import SERIES, observations
+from asymx.universe import latest_shares, operating_quarters, qualifies, SHELL_SIC
+
+def main():
+    sec = SEC(S.sec_ua)
+    d = date.today()
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    new_filing_ciks = set()
+    try:
+        for row in sec.daily_index(d):
+            acc = row["path"].split("/")[-1].replace(".txt", "")
+            store.upsert_filing(S.neon_dsn, acc, row["cik"], row["form"], row["filed"],
+                                "https://www.sec.gov/Archives/" + row["path"])
+            if row["form"] in ("10-K", "10-Q"):
+                new_filing_ciks.add(row["cik"])
+    except Exception as e:
+        print("daily index skipped:", e)
+
+    with store.conn(S.neon_dsn) as c:
+        active = c.execute("SELECT cik,ticker FROM companies WHERE active ORDER BY ticker").fetchall()
+        cands = c.execute("SELECT cik,ticker FROM companies WHERE NOT active ORDER BY ticker").fetchall()
+        n_active = len(active)
+
+    refresh = active[date.today().toordinal() % 2::2]      # half the universe per day
+    cand_budget = max(S.price_budget - len(refresh), 0)
+    check = cands[:cand_budget]
+    px = twelvedata_eod([r["ticker"] for r in refresh] + [r["ticker"] for r in check])
+
+    for r in check:
+        rows = px.get(r["ticker"])
+        if not rows:
+            continue
+        sub = sec.submissions(r["cik"])
+        if sub.get("entityType") != "operating" or sub.get("sic") in SHELL_SIC:
+            continue
+        cf = sec.companyfacts(r["cik"])
+        last = float(rows[0]["close"]); adv = adv_dollar(rows)
+        if qualifies(last, adv, latest_shares(cf), operating_quarters(cf)):
+            store.set_active(S.neon_dsn, r["cik"], True)
+            store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
+            n_active += 1
+        if n_active >= S.universe_size:
+            break
+
+    for r in active:
+        if r["cik"] in new_filing_ciks:
+            store.insert_facts(S.neon_dsn, facts_rows(r["cik"], sec.companyfacts(r["cik"])))
+
+    for sid in SERIES:
+        observations(sid, str(date.today()))
+    print(store.counts(S.neon_dsn))
+
+if __name__ == "__main__":
+    main()

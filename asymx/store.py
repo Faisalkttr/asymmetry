@@ -1,0 +1,56 @@
+import psycopg
+from psycopg.rows import dict_row
+
+def conn(dsn):
+    return psycopg.connect(dsn, row_factory=dict_row)
+
+def init_schema(dsn, path="sql/schema.sql"):
+    with open(path) as f:
+        sql = f.read()
+    with conn(dsn) as c:
+        for stmt in sql.split(";"):
+            if stmt.strip():
+                c.execute(stmt)
+        c.commit()
+
+def upsert_company(dsn, cik, ticker, name, sic, exchange, active=False):
+    with conn(dsn) as c:
+        c.execute("""INSERT INTO companies(cik,ticker,name,sic,exchange,active)
+                     VALUES(%s,%s,%s,%s,%s,%s)
+                     ON CONFLICT(cik) DO UPDATE SET ticker=EXCLUDED.ticker,
+                     name=EXCLUDED.name, sic=EXCLUDED.sic, exchange=EXCLUDED.exchange""",
+                  (cik, ticker, name, sic, exchange, active))
+        c.commit()
+
+def set_active(dsn, cik, active=True):
+    with conn(dsn) as c:
+        c.execute("UPDATE companies SET active=%s WHERE cik=%s", (active, cik))
+        c.commit()
+
+def insert_facts(dsn, rows):
+    if not rows:
+        return 0
+    with conn(dsn) as c:
+        with c.cursor() as cur:
+            cur.executemany("""INSERT INTO facts(cik,tag,val,unit,period_end,fy,fp,form,
+                               accession,filed,source_url,kind,confidence)
+                               VALUES(%(cik)s,%(tag)s,%(val)s,%(unit)s,%(period_end)s,%(fy)s,
+                               %(fp)s,%(form)s,%(accession)s,%(filed)s,%(source_url)s,
+                               %(kind)s,%(confidence)s) ON CONFLICT DO NOTHING""", rows)
+        c.commit()
+    return len(rows)
+
+def upsert_filing(dsn, accession, cik, form, filed, url):
+    with conn(dsn) as c:
+        c.execute("""INSERT INTO filings(accession,cik,form,filed,url)
+                     VALUES(%s,%s,%s,%s,%s) ON CONFLICT(accession) DO NOTHING""",
+                  (accession, cik, form, filed, url))
+        c.commit()
+
+def counts(dsn):
+    with conn(dsn) as c:
+        out = {}
+        for t in ("companies", "facts", "filings"):
+            out[t] = c.execute(f"SELECT COUNT(*) n FROM {t}").fetchone()["n"]
+        out["universe"] = c.execute("SELECT COUNT(*) n FROM companies WHERE active").fetchone()["n"]
+        return out
