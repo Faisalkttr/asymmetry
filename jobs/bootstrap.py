@@ -1,4 +1,5 @@
-from datetime import date
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))from datetime import date
 from asymx.config import S
 from asymx import store
 from asymx.ingest.sec import SEC
