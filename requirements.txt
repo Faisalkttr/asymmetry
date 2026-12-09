@@ -1,0 +1,11 @@
+streamlit
+psycopg[binary]
+pandas
+requests
+pydantic>=2
+boto3
+duckdb
+pyarrow
+pytest
+langgraph
+langgraph-checkpoint-postgres

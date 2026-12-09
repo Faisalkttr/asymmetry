@@ -1,0 +1,193 @@
+
+**De-scoped from original brief (for team approval):** FastAPI, Prefect, Redis, always-on
+Docker workers. Rationale: free hosting cannot run always-on services; Actions replaces
+Prefect; Postgres replaces Redis; no public API is required in v1. Docker retained for
+local dev parity. Revisit if a ~$5/mo VPS is ever approved.
+
+## 4. Data layer
+### 4.1 Sources & endpoints
+- SEC: `data.sec.gov/submissions/CIK##########.json`, `.../api/xbrl/companyfacts/...`,
+  `www.sec.gov/files/company_tickers_exchange.json`, daily-index `master.YYYYMMDD.idx`,
+  full-text search (since 2001), quarterly Financial Statement Data Sets (bulk backfill).
+- FRED: `api.stlouisfed.org/fred/series/observations` with vintage params.
+- Prices: Twelve Data `time_series` (primary); Tiingo `tiingo/daily/{t}/prices` (cross-check).
+- Later-phase connectors: FINRA files, ClinicalTrials v2, Federal Register, USAspending,
+  openFDA, USPTO ODP.
+
+### 4.2 Politeness, retries, idempotency
+- SEC self-limited to 5 req/s; exponential backoff on 429/503; contact UA enforced.
+- Twelve Data paced at 8/min; Tiingo at 50/h.
+- Idempotency: facts unique on `(cik, tag, period_end, fp, accession)`; filings PK `accession`;
+  upserts `ON CONFLICT DO NOTHING`. Re-runs never duplicate.
+
+### 4.3 Provenance contract (mandatory on every fact)
+`source, source_url/accession, period_start/end, filed_date, retrieved_at,
+kind ∈ {reported, estimated, ai_extracted}, confidence, supporting_passage`.
+
+### 4.4 Point-in-time methodology
+- Fundamentals: as-of joins use the XBRL **`filed` date**, never the period date alone.
+  Restatement caveat: companyfacts reflects values as filed; we key on accession to avoid
+  silently overwriting history.
+- Macro: ALFRED vintages (`realtime_start=realtime_end=asof`) prevent revision look-ahead.
+- Prices: EOD only; adjustments handled via Tiingo adjClose; no intraday.
+
+### 4.5 Storage budget & retention
+- Neon: ~1.2M compact fact rows + embeddings(384-d) + claims/dossiers ≈ 300–500MB < 1GB.
+- R2: raw filing HTML/JSON, 10GB; lifecycle policy archives >180d to keep headroom.
+- Parquet artifacts (scores, universe snapshots) committed to a `data` branch / release assets.
+
+## 5. Universe definition
+US-listed common stock; market cap $100M–$20B; 30-day ADV$ > $1M; price > $2;
+≥8 **operating** quarters; exclude delinquent filers, shells (SIC 6770), promotional issuers;
+pre-revenue biotech in a separate pipeline.
+**Live-tested trap:** predecessor/shell periods (e.g., Vertiv's pre-2020 SPAC `Revenues=0`)
+must be excluded from the quarter count and from scoring. Verified on real XBRL data.
+
+## 6. Deterministic engines (Python, not agents)
+Quality, Growth/Inflection, Valuation (reverse DCF + multiples), Expectations (**degraded
+mode**: implied growth + guidance-vs-actuals + price reaction, since consensus is paid-only),
+Technical (EOD only), Macro sensitivity. Risk caps applied after scoring.
+
+### 6.1 Asymmetry math (verified against client's worked example)
+- `EV = Σ p_i · r_i` → client example = **+100.5%**.
+- `AR = (p_bull·bull + p_outlier·outlier) / Σ p_i·permanent_loss_i` → **6.5**.
+- **Engineering note:** permanent loss ≠ bear return. `permanent_loss_fraction` is an explicit,
+  justified per-scenario assumption. If denominator = 0/unknown → AR = None → **UNRANKED**
+  (never a silent infinity).
+- AR bands: <1.5 reject · 1.5–2.5 watchlist · 2.5–4 research · >4 priority (challenge hard).
+
+### 6.2 Scoring & hard caps
+100-point weighted model (weights sum to 100). Caps: going-concern ≤50; runway <12m or
+unknown ≤55; serious accounting ≤50; single unverified customer ≤60; promo+dilution ≤55.
+Overrides: implausible market share → REJECT; no invalidation condition → REJECT;
+evidence coverage <70% → **NO_RANK**. Bands: <60 reject · 60–69 monitor · 70–79 research ·
+80–89 priority · 90+ adversarial review.
+
+### 6.3 Reverse DCF
+Solve implied revenue growth justifying today's equity value (bisection, 10y + terminal).
+If price exceeds the +150% growth case → flag "unjustifiable" (expectations red flag).
+
+## 7. Agent layer (LangGraph)
+DAG: `source_pack → {Bull ∥ Bear ∥ Forensic} → Evidence Auditor → Valuation → Committee`.
+- **Bear blindness by construction:** its prompt is built only from the source pack and it
+  runs in parallel with Bull; it cannot see Bull output. Counters the profit-mandate
+  motivated-reasoning finding [S30].
+- **LLM proposes, Python computes:** scenarios/assumptions are Pydantic-validated; all
+  arithmetic (EV/AR/DCF/caps) executed deterministically.
+- **Committee output is a Literal enum without "BUY".** Hard caps applied after the LLM.
+- Evidence classes: directly_reported / derived / management_claim / third_party /
+  analyst_estimate / ai_inference / unsupported. Unsupported material claims deleted.
+
+### 7.1 LLM router & degradation ladder
+Providers in order: Gemini (reasoning, long context) → Groq (extraction, chunked ≤5.5K
+tokens to respect 8K TPM) → OpenRouter `:free`. Daily call caps + token ledger in Postgres.
+429-aware backoff. **If all exhausted: deterministic scoring + human work queue. Never
+fabricate.** Model IDs are config, verified against each dashboard at setup (quotas volatile).
+
+### 7.2 Privacy rule (hard)
+Only **public-source content** is sent to free-tier models (their terms train on prompts
+[S18]). Private journal/theses/portfolio never leave Neon.
+
+## 8. Scheduling & operations
+- Primary trigger: `workflow_dispatch` via cron-job.org + a Streamlit "Run now" button.
+  Native cron kept as best-effort backup (documented delay/drop risk [S5]).
+- Daily: ingest → change ladder → caps/scores → high-signal alerts only.
+- Weekend: rescore → top-20 → research → ≤5 dossiers.
+- Monthly: calibration review, false-positive/negative analysis, baseline comparison.
+- Idempotent human-in-the-loop steps; retries never duplicate API calls.
+
+## 9. Security & privacy
+Private repo; secrets in GitHub Actions + Streamlit secrets (never committed); Streamlit
+private app (viewer auth); Neon DSN least-privilege; R2 keys scoped to one bucket.
+Free-tier training rule (§7.2). Qatar region nuance handled by multi-provider fallback.
+
+## 10. Testing & acceptance
+- **Unit (passing):** EV=100.5%, AR=6.5; probability-sum validation; caps; reverse-DCF
+  convergence; Brier=0.16 on known input.
+- **Integration smoke (`jobs/smoke.py`):** SEC master/XBRL/daily-index, FRED, Twelve Data,
+  Tiingo, Federal Register, ClinicalTrials, USAspending, openFDA. Must pass in the runner.
+- **Agent contract tests:** bear prompt contains zero bull tokens; committee enum has no
+  BUY; coverage<70% ⇒ NO_RANK; unsupported claims removed.
+- **PIT tests:** as-of joins never return facts filed after the as-of date; ALFRED vintage
+  correctness.
+- **Degradation test:** simulate all providers exhausted → system still scores + queues.
+
+| Phase | Acceptance |
+|---|---|
+| 1 Foundation | 500-company universe; any fact traceable to accession+filed; re-run idempotent; smoke green |
+| 2 Engines | Reproducible scorecard; client example reproduces; as-of joins PIT-correct |
+| 3 Agents | ≤5 citation-backed dossiers/week; bear blind; no-buy; coverage gate enforced |
+| 4 Backtest | PIT-only; survivorship caveat printed; reject on look-ahead |
+| 5 Paper | Journal + prediction ledger (incl. rejects); monthly Brier + baseline |
+
+## 11. Backtest & calibration
+PIT fundamentals + ALFRED. Historical filer universe reconstructable free from EDGAR
+daily-index archives + quarterly datasets. **Delisted price history is a paid gap** →
+survivorship caveat printed on every backtest chart. Forward prediction ledger records
+every candidate (selected and rejected); Brier + reliability bins; compare vs simple
+factor baselines.
+
+## 12. Budget & capacity math
+- Actions: ~520 min/mo ≪ 2,000.
+- Neon: ~18 CU-h/mo ≪ 100; storage <1GB; egress <5GB.
+- R2: <10GB; ops within free counts.
+- LLM: daily ≤15 small calls (Groq); weekly ≤5 dossiers × ~8 calls spread Sat/Sun
+  (Gemini + OpenRouter 50/day). Funnel is the budget.
+
+## 13. Risk register
+| Risk | L | I | Mitigation |
+|---|---|---|---|
+| Free LLM quota cuts | High | High | Multi-provider router, budget ledger, deterministic degradation |
+| Qatar Gemini access glitch | Med | Med | Groq/OpenRouter fallback; verify at setup |
+| Private-repo cron unreliability | High | Med | cron-job.org → workflow_dispatch primary |
+| Stooq bot-challenge | Confirmed | Med | **Swapped to Twelve Data + Tiingo** |
+| Shell/predecessor XBRL periods | Confirmed | Med | SIC/entityType/revenue filters (live-tested) |
+| FMP 5-quarter free limit | Confirmed | Low | SEC XBRL is fundamentals source of truth |
+| Consensus estimates absent | Confirmed | Med | Degraded expectations engine; first paid upgrade |
+| Survivorship in backtest | Confirmed | Med | Printed caveat + forward ledger |
+| Streamlit sleep/cold start | High | Low | Wake-on-visit; heavy work in Actions |
+| LLM hallucination | Med | High | Evidence auditor, Pydantic contracts, caps-after-LLM |
+
+## 14. Delivery plan
+Phase 1 (wk1–3) Foundation · Phase 2 (wk4–6) Engines · Phase 3 (wk7–9) Agents ·
+Phase 3.5 Graph cartographer + biotech pipeline · Phase 4 (wk10–12) Backtest ·
+Phase 5 (mo4–6) Paper operation. **Delivered today:** verified blueprint, tested math core,
+hardened SEC ingestion (proven live), corrected price pipeline, smoke harness, schema,
+agent workflow, UI skeleton, CI workflows.
+
+## 15. Open questions for the team
+1. Approve de-scoping FastAPI/Prefect/Redis for v1?
+2. Approve Twelve Data (primary) + Tiingo (cross-check) replacing Stooq?
+3. Confirm `GEMINI_MODEL` selection at setup against live AI Studio free-tier display.
+4. First paid upgrade (when budget allows): consensus estimates (FMP Starter ~$29/mo).
+
+## 16. Corrections to the original brief (for approval)
+- Alpha Vantage free is 25/day (not 500) → dropped.
+- FMP free = 5 quarters → SEC XBRL is fundamentals truth.
+- Stooq not cloud-scriptable → Twelve Data + Tiingo.
+- GitHub cron unreliable on free private repos → external dispatch.
+- Free LLM quotas volatile + train on prompts → router + public-data-only rule.
+- MIT profit-mandate finding confirmed (arXiv:2609.07731) → independent blind bear retained.
+
+## Appendix A — Repo layout
+`app/ · asymx/{schemas,asymmetry,scoring,valuation,calibration}.py ·
+asymx/ingest/{sec,fred,prices}.py · asymx/{llm,store,universe}.py ·
+asymx/agents/{prompts,graph}.py · jobs/{smoke,bootstrap,daily,weekly}.py ·
+sql/schema.sql · tests/ · .github/workflows/ · docs/TECHNICAL_REVIEW.md`
+
+## Appendix B — Sources
+[S1] streamlit.io/cloud · [S2] discuss.streamlit.io (12h sleep) · [S3] docs.streamlit.io
+(status/limitations) · [S4] docs.github.com (Actions limits/billing) · [S5] docs.github.com
+(events-that-trigger-workflows#schedule) · [S6] cron-job.org · [S7] docs.github.com
+(REST workflows) · [S8] sec.gov/about/developer-resources · [S9] sec.gov
+(financial-statement-data-sets) · [S10] fred.stlouisfed.org/docs/api/fred (realtime_period)
+· [S11] neon.com/docs/introduction/plans · [S12] developers.cloudflare.com/r2/pricing ·
+[S13] twelvedata.com/pricing · [S14] tiingo.com/about/pricing · [S15]
+site.financialmodelingprep.com/pricing-plans · [S16] console.groq.com/docs/rate-limits ·
+[S17] ai.google.dev/gemini-api/docs/rate-limits · [S18] ai.google.dev/gemini-api/terms ·
+[S19] openrouter.ai/docs/api_reference/limits · [S20] langchain.com/langgraph ·
+[S21] finra.org (equity short interest) · [S22] clinicaltrials.gov/data-api ·
+[S23] federalregister.gov/developers · [S24] api.usaspending.gov · [S25] open.fda.gov/apis
+· [S26] data.uspto.gov · [S27] aistudio.google.com/docs/available-regions ·
+[S28] discuss.ai.google.dev (Qatar access reports) · [S29] groq.com/contact ·
+[S30] arXiv:2609.07731 (So, "The Profit Alignment Problem", COLM 2026).
