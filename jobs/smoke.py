@@ -1,6 +1,7 @@
 import os, sys, requests
 import os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))from asymx.ingest.sec import SEC, facts_rows
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from asymx.ingest.sec import SEC, facts_rows
 UA = os.environ.get("SEC_UA", "ASYM-X Research you@yourdomain.com")
 checks = []
 def check(name, fn):
