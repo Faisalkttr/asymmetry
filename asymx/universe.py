@@ -18,7 +18,7 @@ RETAIN = dict(price=1.75, cap_lo=90e6, cap_hi=22e9)
 @dataclass
 class QualificationResult:
     cik: str; as_of: str; policy_version: str = POLICY
-    status: str = "INDETERMINATE"          # QUALIFIED|INELIGIBLE|INDETERMINATE|QUARANTINED|PENDING_RETRY
+    status: str = "INDETERMINATE"
     qualified: bool = False
     reason_code: str = ""
     stage: str = ""
@@ -36,17 +36,17 @@ def _pd(s):
     y, m, d = map(int, str(s)[:10].split("-")); return date(y, m, d)
 
 def _filings(sub):
-    """SEC submissions returns PARALLEL ARRAYS: forms[i] pairs with filingDate[i].
-    Also accept a list-of-dicts shape (used by test fixtures). Returns [(form, date), ...]
-    in SEC order (newest first)."""
+    """REAL SEC shape: filings.recent.form = ['10-K','8-K',...] (SINGULAR 'form'),
+    parallel to filings.recent.filingDate. Also accept 'forms' and list-of-dicts
+    (test fixtures). Returns [(form, date), ...] newest-first."""
     recent = sub.get("filings", {}).get("recent", {})
-    forms = recent.get("forms", []) or []
+    forms = recent.get("form") or recent.get("forms") or []
     if forms and isinstance(forms[0], dict):
         return [(f.get("form", ""), f.get("filingDate") or f.get("filed") or "") for f in forms]
-    dates = recent.get("filingDate", []) or []
+    dates = recent.get("filingDate") or recent.get("filingDates") or []
     return [(f, dates[i] if i < len(dates) else "") for i, f in enumerate(forms)]
 
-# ---- Stage A: cheap metadata (SEC submissions) ----
+# ---- Stage A ----
 def stage_a(sub, ticker, sic, name, today):
     fl, warn, fatal = [], [], None
     filings = _filings(sub)
@@ -81,7 +81,6 @@ def stage_a(sub, ticker, sic, name, today):
     if sub.get("entityType") != "operating":
         fatal = fatal or ("INELIGIBLE", "NOT_OPERATING", "entity")
 
-    # Delinquent-filer detection: FIRST annual filing in SEC order = newest.
     latest_annual = next((d for f, d in filings if f in ANNUAL_FORMS and d), None)
     age = (today - _pd(latest_annual)).days if latest_annual else 9999
     recent_nt = any(f.startswith("NT 10") and d and (today - _pd(d)).days <= 365
@@ -96,7 +95,6 @@ def stage_a(sub, ticker, sic, name, today):
     fl.append(_f("filing_timeliness", filing_status == "timely", filing_status,
                  latest_10k_age_days=age))
 
-    # Promotional risk flags: count ALL offering filings in 12 months (not one per form type).
     off12 = sum(1 for f, d in filings
                 if f in OFFERING_FORMS and d and (today - _pd(d)).days <= 365)
     atm = any(f == "424B5" and d and (today - _pd(d)).days <= 365 for f, d in filings)
@@ -105,7 +103,7 @@ def stage_a(sub, ticker, sic, name, today):
 
     return fl, warn, fatal
 
-# ---- Stage B: cached SEC fundamentals (companyfacts) ----
+# ---- Stage B ----
 def stage_b(cf, today):
     fl, warn, fatal = [], [], None
     series = quarterly.quarterly_series(cf)
@@ -145,7 +143,7 @@ def shares_resolution(cf, today):
             return out
     return out
 
-# ---- Stage C: quota-limited market data ----
+# ---- Stage C ----
 SYMBOL_CANDIDATES = lambda t: [t, t.replace(".", "-"), t.replace("-", ".")]
 
 def resolve_prices(ticker):
