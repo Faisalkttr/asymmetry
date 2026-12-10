@@ -9,7 +9,7 @@ SHELL_SIC = {"6770"}
 FUND_SIC = {"6726", "6798", "6732", "6722"}
 REIT_SIC = {"6738"}
 FUND_FORMS = {"N-CSR", "N-PORT", "N-1", "N-2", "N-3", "N-CEN"}
-PREF_RE = re.compile(r"[-.]?(P|PR|PRA|PRB|PRC|WT|WS|U|RT)$")
+PREF_RE = re.compile(r"[-.](P|PR|PRA|PRB|PRC|WT|WS|U|RT|UN)$")
 ENTRY = dict(price=2.25, cap_lo=110e6, cap_hi=19e9)
 RETAIN = dict(price=1.75, cap_lo=90e6, cap_hi=22e9)
 
