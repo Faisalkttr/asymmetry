@@ -22,9 +22,10 @@ def main():
             cc = universe.stage_c(rows, b[3]["shares"], True)
             res = universe.assemble(r["cik"], today, a, b, cc)
         universe.persist(S.neon_dsn, res)
-        if res.qualified: kept += 1
-        else:
+        if res.status == "INELIGIBLE":
             store.set_active(S.neon_dsn, r["cik"], False); demoted += 1
+        else:
+            kept += 1
     print(f"requalify v1.1: kept={kept} demoted={demoted}")
     print(universe.coverage_report(S.neon_dsn, today))
 
