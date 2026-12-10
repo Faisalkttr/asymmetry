@@ -80,7 +80,8 @@ def continuity(series):
     return status, start, seg
 
 def counts(series, seg, start):
-    op = [r for k, r in series.items() if seg.get(k, 1) == (2 if start and k >= start else 1)]
+    op_seg = seg.get(start, 1) if start else 1
+    op = [r for k, r in series.items() if seg.get(k, 1) == op_seg]
     reported = len(op)
     positive = sum(1 for r in op if r["revenue_value"] > 0)
     return reported, positive
