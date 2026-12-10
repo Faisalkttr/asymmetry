@@ -41,37 +41,36 @@ def main():
         print("no recent SEC index found (will retry next run)")
 
     n_active = len(active)
-    refresh = active[date.today().toordinal() % 2::2]
-    cand_budget = max(S.price_budget - len(refresh), 0)
-    check = cands[:cand_budget]
-    px = twelvedata_eod([r["ticker"] for r in refresh] + [r["ticker"] for r in check])
-
-    promoted, fact_rows = [], []
-    for r in check:
-        rows = px.get(r["ticker"])
-        if not rows:
-            continue
+    pass1 = []
+    for r in cands[:600]:
         sub = sec.submissions(r["cik"])
-        if sub.get("entityType") != "operating" or sub.get("sic") in SHELL_SIC:
+        a = universe.stage_a(sub, r["ticker"],
+                             sub.get("sic"), r["ticker"], date.today())
+        if a[2]:
+            universe.persist(S.neon_dsn, universe.assemble(
+                r["cik"], date.today(), a, ([], [], None, {}), ([], [], None, {})))
             continue
         cf = sec.companyfacts(r["cik"])
-        last = float(rows[0]["close"]); adv = adv_dollar(rows)
-        if qualifies(last, adv, latest_shares(cf), operating_quarters(cf)):
-            promoted.append(r["cik"])
-            fact_rows += facts_rows(r["cik"], cf)
+        b = universe.stage_b(cf, date.today())
+        pass1.append((r, a, b, cf))
+
+    budget = max(S.price_budget - len(refresh_tickers), 0)
+    for (r, a, b, cf) in pass1[:budget]:
+        rows, vend, prov = universe.resolve_prices(r["ticker"])
+        cc = universe.stage_c(rows, b[3]["shares"], False)
+        res = universe.assemble(r["cik"], date.today(), a, b, cc)
+        universe.persist(S.neon_dsn, res)
+        if res.qualified:
+            store.set_active(S.neon_dsn, r["cik"], True)
+            store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
+            with store.conn(S.neon_dsn) as c:
+                c.execute("""UPDATE companies SET reporting_continuity=%s,
+                             operating_start_q=%s, security_class=%s WHERE cik=%s""",
+                          (b[3]["status"], str(b[3]["start"]), a[0][1].get("value"), r["cik"]))
+                c.commit()
             n_active += 1
         if n_active >= S.universe_size:
             break
-
-    for r in active:
-        if r["cik"] in new_filing_ciks:
-            fact_rows += facts_rows(r["cik"], sec.companyfacts(r["cik"]))
-
-    if promoted:
-        with store.conn(S.neon_dsn) as c:
-            c.execute("UPDATE companies SET active=TRUE WHERE cik = ANY(%s)", (promoted,))
-            c.commit()
-    store.insert_facts(S.neon_dsn, fact_rows)
 
     asof = str(date.today())
     macro_rows = []
