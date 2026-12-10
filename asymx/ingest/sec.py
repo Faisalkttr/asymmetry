@@ -1,15 +1,21 @@
 import time, requests, re
 from datetime import date
 
+_PLACEHOLDER_LOCAL = {"you", "your", "placeholder", "todo", "fixme", "changeme", "admin"}
+_PLACEHOLDER_DOMAIN = {"yourdomain.com", "placeholder.com", "changeme.com", "todo.com"}
+
 class SEC:
     """Fair-access: <=10 req/s aggregate; self-limit 5 req/s.
-    UA must CONTAIN a real contact email (SEC format: 'Name contact@domain.com')."""
+    UA must CONTAIN a real (non-placeholder) contact email."""
     def __init__(self, user_agent: str):
-        # Search for an email anywhere in the UA (not anchor the whole string).
-        if not re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", user_agent):
-            raise ValueError(
-                f"SEC UA must contain a real contact email, e.g. "
-                f"'ASYM-X Research you@yourdomain.com'. Got: {user_agent!r}")
+        m = re.search(r"([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})", user_agent)
+        if not m:
+            raise ValueError(f"SEC UA must contain a contact email, e.g. "
+                             f"'ASYM-X Research you@realcorp.com'. Got: {user_agent!r}")
+        local, domain = m.group(1).lower(), m.group(2).lower()
+        if local in _PLACEHOLDER_LOCAL or domain in _PLACEHOLDER_DOMAIN:
+            raise ValueError(f"SEC UA contains a placeholder email ({m.group(0)}). "
+                             f"Set your real contact address in the SEC_UA secret.")
         self.s = requests.Session()
         self.s.headers.update({"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"})
         self._last = 0.0
