@@ -1,7 +1,10 @@
-# app/streamlit_app.py — ASYM-X · COMMAND DECK
-# Replaces the previous dashboard. Live Phase-1 telemetry confirmed:
-# 6,013 candidates · 190/500 universe · 219,320 financial facts · 1,476 filings.
-# Run: streamlit run app/streamlit_app.py   (secrets: NEON_DSN, GH_REPO, GH_PAT)
+# app/streamlit_app.py — ASYM-X · COMMAND DECK (complete build)
+# Full replacement. Fixes included:
+#   1) DB connections now wait up to 20s and retry 3x (Neon free plan sleeps after idle).
+#   2) Universe query corrected to = ANY(%s) (list) instead of IN %s (tuple).
+#   3) Universe page now shows the REAL error message instead of a vague one.
+# Secrets required: NEON_DSN, GH_REPO, GH_PAT
+# Snapshot fallback mirrors the 09-Dec-2026 export (6,013 / 190 / 219,320 / 1,476).
 
 import json
 import datetime as dt
@@ -144,10 +147,12 @@ st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 # ─────────────────────────── data layer ───────────────────────────
 SNAPSHOT = {"candidates": 6013, "universe": 190, "facts": 219320, "filings": 1476}
 SNAP_FORMS = [("4", 516), ("424B2", 279), ("8-K", 155), ("144", 149), ("6-K", 100),
-              ("FWP", 40), ("SCHEDULE 13G/A", 22), ("3", 18), ("SCHEDULE 13D/A", 17), ("10-Q", 14)]
+              ("FWP", 40), ("SCHEDULE 13G/A", 22), ("3", 18), ("SCHEDULE 13D/A", 17),
+              ("10-Q", 14)]
 REV_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax")
-HUES = ["#54f28a", "#38c7ff", "#ffb020", "#ff4fd8", "#e8c15a", "#ff4d4d", "#7aa2ff", "#4dd0e1",
-        "#19c37d", "#94a1b6"]
+HUES = ["#54f28a", "#38c7ff", "#ffb020", "#ff4fd8", "#e8c15a", "#ff4d4d", "#7aa2ff",
+        "#4dd0e1", "#19c37d", "#94a1b6"]
+LAST_ERROR = ""
 
 def dsn():
     try:
@@ -155,55 +160,65 @@ def dsn():
     except Exception:
         return ""
 
+def _run(sql, params=None, attempts=3, timeout=20):
+    """Patient connector: Neon free tier sleeps after idle, so wake it with retries."""
+    import time
+    import psycopg
+    last = None
+    for a in range(attempts):
+        try:
+            with psycopg.connect(dsn(), connect_timeout=timeout) as c:
+                return pd.read_sql(sql, c, params=params)
+        except Exception as e:
+            last = e
+            time.sleep(1.5 * (a + 1))
+    raise last
+
 @st.cache_data(ttl=120, show_spinner=False)
 def query(sql, params=None):
-    import psycopg
-    with psycopg.connect(dsn(), connect_timeout=8) as c:
-        return pd.read_sql(sql, c, params=params)
+    return _run(sql, params)
 
 def online():
     if not dsn():
         return False
     try:
-        query("SELECT 1 AS ok")
+        _run("SELECT 1 AS ok", attempts=2, timeout=15)
         return True
     except Exception:
         return False
 
+def execute(sql, params=None):
+    _run(sql, params, attempts=2, timeout=15)
+    return None
+
 def ensure_tables():
-    if not online():
+    if not dsn():
         return
     import psycopg
-    ddl = """
-    CREATE TABLE IF NOT EXISTS journal(id SERIAL PRIMARY KEY,
-      created TIMESTAMPTZ DEFAULT now(), title TEXT NOT NULL, ticker TEXT,
-      stance TEXT, body TEXT);
-    CREATE TABLE IF NOT EXISTS watchlist(cik TEXT PRIMARY KEY, ticker TEXT,
-      added TIMESTAMPTZ DEFAULT now());
-    CREATE TABLE IF NOT EXISTS views(id SERIAL PRIMARY KEY, name TEXT UNIQUE,
-      payload TEXT, created TIMESTAMPTZ DEFAULT now());
-    """
+    ddl = [
+        """CREATE TABLE IF NOT EXISTS journal(id SERIAL PRIMARY KEY,
+           created TIMESTAMPTZ DEFAULT now(), title TEXT NOT NULL,
+           ticker TEXT, stance TEXT, body TEXT)""",
+        """CREATE TABLE IF NOT EXISTS watchlist(cik TEXT PRIMARY KEY,
+           ticker TEXT, added TIMESTAMPTZ DEFAULT now())""",
+        """CREATE TABLE IF NOT EXISTS views(id SERIAL PRIMARY KEY,
+           name TEXT UNIQUE, payload TEXT, created TIMESTAMPTZ DEFAULT now())""",
+    ]
     try:
-        with psycopg.connect(dsn(), connect_timeout=8) as c:
-            for s in ddl.split(";"):
-                if s.strip():
-                    c.execute(s)
+        with psycopg.connect(dsn(), connect_timeout=15) as c:
+            for s in ddl:
+                c.execute(s)
             c.commit()
     except Exception:
         pass
-
-def execute(sql, params=None):
-    import psycopg
-    with psycopg.connect(dsn(), connect_timeout=8) as c:
-        c.execute(sql, params)
-        c.commit()
 
 @st.cache_data(ttl=120, show_spinner=False)
 def health():
     try:
         r = query("""SELECT (SELECT COUNT(*) FROM companies) candidates,
           (SELECT COUNT(*) FROM companies WHERE active) universe,
-          (SELECT COUNT(*) FROM facts) facts, (SELECT COUNT(*) FROM filings) filings""")
+          (SELECT COUNT(*) FROM facts) facts,
+          (SELECT COUNT(*) FROM filings) filings""")
         return {k: int(r.iloc[0][k]) for k in SNAPSHOT}, True
     except Exception:
         return dict(SNAPSHOT), False
@@ -219,19 +234,26 @@ def forms():
 
 @st.cache_data(ttl=120, show_spinner=False)
 def universe_rows():
+    global LAST_ERROR
+    tags = list(REV_TAGS)
     try:
         d = query("""
-          SELECT c.cik, c.ticker, c.name, c.exchange,
-                 lr.val AS revenue, lr.period_end AS period,
-                 (SELECT COUNT(DISTINCT f.period_end) FROM facts f
-                   WHERE f.cik=c.cik AND f.tag IN %s AND f.val>0) AS quarters
-          FROM companies c
-          LEFT JOIN LATERAL (SELECT f.val, f.period_end FROM facts f
-                   WHERE f.cik=c.cik AND f.tag IN %s
-                   ORDER BY f.period_end DESC LIMIT 1) lr ON TRUE
-          WHERE c.active ORDER BY c.ticker""", (REV_TAGS, REV_TAGS))
+            SELECT c.cik, c.ticker, c.name, c.exchange,
+                   lr.val AS revenue, lr.period_end AS period,
+                   COALESCE(q.n, 0) AS quarters
+            FROM companies c
+            LEFT JOIN LATERAL (
+                SELECT f.val, f.period_end FROM facts f
+                WHERE f.cik = c.cik AND f.tag = ANY(%s)
+                ORDER BY f.period_end DESC LIMIT 1) lr ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT COUNT(DISTINCT f.period_end) AS n FROM facts f
+                WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.val > 0) q ON TRUE
+            WHERE c.active ORDER BY c.ticker""", (tags, tags))
+        LAST_ERROR = ""
         return d, True
-    except Exception:
+    except Exception as e:
+        LAST_ERROR = str(e)[:300]
         return pd.DataFrame(columns=["cik", "ticker", "name", "exchange",
                                      "revenue", "period", "quarters"]), False
 
@@ -252,7 +274,8 @@ def saved_views():
 @st.cache_data(ttl=60, show_spinner=False)
 def journal_rows():
     try:
-        return query("SELECT id, created, title, ticker, stance, body FROM journal ORDER BY id DESC")
+        return query("SELECT id, created, title, ticker, stance, body "
+                     "FROM journal ORDER BY id DESC")
     except Exception:
         return pd.DataFrame(columns=["id", "created", "title", "ticker", "stance", "body"])
 
@@ -280,7 +303,8 @@ with a:
     if st.button("▶  Run daily pipeline"):
         try:
             r = requests.post(
-                f"https://api.github.com/repos/{st.secrets['GH_REPO']}/actions/workflows/daily.yml/dispatches",
+                f"https://api.github.com/repos/{st.secrets['GH_REPO']}"
+                f"/actions/workflows/daily.yml/dispatches",
                 headers={"Authorization": f"Bearer {st.secrets['GH_PAT']}",
                          "Accept": "application/vnd.github+json"},
                 json={"ref": "main"}, timeout=20)
@@ -356,7 +380,8 @@ if nav == "Command":
 
     st.write("")
     try:
-        bud = query("SELECT day, provider, calls, tokens FROM llm_budget ORDER BY day DESC, provider")
+        bud = query("SELECT day, provider, calls, tokens FROM llm_budget "
+                    "ORDER BY day DESC, provider")
     except Exception:
         bud = pd.DataFrame()
     st.markdown('<div class="panel"><h3>AI budget ledger</h3>', unsafe_allow_html=True)
@@ -442,9 +467,11 @@ elif nav == "Universe":
     st.write("")
 
     if not u_live:
-        st.markdown('<div class="empty"><b>Database unreachable.</b> Showing last known '
-                    'telemetry on Command. Reconnect Neon to browse the live universe.</div>',
-                    unsafe_allow_html=True)
+        st.markdown(f'<div class="empty"><b>Could not load the universe.</b><br>'
+                    f'<span style="color:var(--muted);font-size:12px">'
+                    f'{LAST_ERROR or "connection timed out"}</span><br><br>'
+                    f'Press <b>⟳ Refresh data</b> above. If the database was asleep, '
+                    f'the second try usually works.</div>', unsafe_allow_html=True)
     else:
         d = U.copy()
         d["revenue"] = pd.to_numeric(d.revenue, errors="coerce").fillna(0)
@@ -463,7 +490,8 @@ elif nav == "Universe":
         d = d.head(st.session_state.u_pagesize)
 
         st.markdown(f'<span class="chip live"><i></i>{len(d)} shown</span> '
-                    f'<span class="chip">{len(WL)} on watchlist</span>', unsafe_allow_html=True)
+                    f'<span class="chip">{len(WL)} on watchlist</span>',
+                    unsafe_allow_html=True)
         st.write("")
         if not len(d):
             st.markdown('<div class="empty"><b>No companies match these filters.</b><br>'
@@ -495,8 +523,8 @@ elif nav == "Universe":
                 try:
                     for t in bulk:
                         cik = str(U[U.ticker == t].iloc[0].cik)
-                        execute("""INSERT INTO watchlist(cik,ticker) VALUES(%s,%s)
-                                   ON CONFLICT DO NOTHING""", (cik, t))
+                        execute("INSERT INTO watchlist(cik,ticker) VALUES(%s,%s) "
+                                "ON CONFLICT DO NOTHING", (cik, t))
                     st.cache_data.clear()
                     st.toast(f"{len(bulk)} added ✓", icon="★")
                     st.rerun()
@@ -518,8 +546,8 @@ elif nav == "Universe":
             if st.button("Undo") and st.session_state.get("undo_wl"):
                 try:
                     for cik, t in st.session_state.pop("undo_wl"):
-                        execute("""INSERT INTO watchlist(cik,ticker) VALUES(%s,%s)
-                                   ON CONFLICT DO NOTHING""", (cik, t))
+                        execute("INSERT INTO watchlist(cik,ticker) VALUES(%s,%s) "
+                                "ON CONFLICT DO NOTHING", (cik, t))
                     st.cache_data.clear()
                     st.toast("Restored ✓", icon="↩️")
                     st.rerun()
@@ -531,8 +559,8 @@ elif nav == "Universe":
             cik = str(row.cik)
             try:
                 facts = query("""SELECT tag, val, unit, period_end, form, accession, filed
-                                 FROM facts WHERE cik=%s ORDER BY period_end DESC LIMIT 24""",
-                              (cik,))
+                                 FROM facts WHERE cik=%s
+                                 ORDER BY period_end DESC LIMIT 24""", (cik,))
             except Exception:
                 facts = pd.DataFrame()
             starred = cik in WL
@@ -543,22 +571,25 @@ elif nav == "Universe":
                         unsafe_allow_html=True)
             t1, t2 = st.columns([1, 2])
             with t1:
-                if st.button("☆ Remove from watchlist" if starred else "★ Add to watchlist"):
+                if st.button("☆ Remove from watchlist" if starred
+                             else "★ Add to watchlist"):
                     try:
                         if starred:
                             execute("DELETE FROM watchlist WHERE cik=%s", (cik,))
                             st.session_state["undo_wl"] = [(cik, row.ticker)]
                         else:
-                            execute("""INSERT INTO watchlist(cik,ticker) VALUES(%s,%s)
-                                       ON CONFLICT DO NOTHING""", (cik, row.ticker))
+                            execute("INSERT INTO watchlist(cik,ticker) VALUES(%s,%s) "
+                                    "ON CONFLICT DO NOTHING", (cik, row.ticker))
                         st.cache_data.clear()
                         st.rerun()
                     except Exception as e:
                         st.toast(f"Failed: {e}", icon="⚠️")
             with t2:
-                st.markdown(f'<a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany'
-                            f'&CIK={cik}&type=10-K&dateb=&owner=include&count=40" target="_blank">'
-                            f'Open this company’s filings on SEC EDGAR ↗</a>', unsafe_allow_html=True)
+                st.markdown(f'<a href="https://www.sec.gov/cgi-bin/browse-edgar?'
+                            f'action=getcompany&CIK={cik}&type=10-K&dateb=&owner=include'
+                            f'&count=40" target="_blank">'
+                            f'Open this company’s filings on SEC EDGAR ↗</a>',
+                            unsafe_allow_html=True)
             if len(facts):
                 fb = ""
                 for r in facts.itertuples():
@@ -568,12 +599,13 @@ elif nav == "Universe":
                     val = float(r.val)
                     vs = f"${val/1e6:,.1f}M" if abs(val) >= 1e6 else f"{val:,.0f}"
                     fb += (f"<tr><td>{r.tag}</td><td>{vs}</td><td>{r.period_end}</td>"
-                           f"<td>{r.form}</td><td><a href='{link}' target='_blank'>{acc}</a></td>"
+                           f"<td>{r.form}</td>"
+                           f"<td><a href='{link}' target='_blank'>{acc}</a></td>"
                            f"<td>{r.filed}</td></tr>")
                 st.markdown(f'<div class="tblwrap"><table class="tbl"><thead><tr><th>Fact</th>'
-                            f'<th>Value</th><th>Period</th><th>Form</th><th>Accession (source)</th>'
-                            f'<th>Filed</th></tr></thead><tbody>{fb}</tbody></table></div>',
-                            unsafe_allow_html=True)
+                            f'<th>Value</th><th>Period</th><th>Form</th>'
+                            f'<th>Accession (source)</th><th>Filed</th></tr></thead>'
+                            f'<tbody>{fb}</tbody></table></div>', unsafe_allow_html=True)
             else:
                 st.markdown('<div class="empty">No facts stored for this company yet.</div>',
                             unsafe_allow_html=True)
@@ -584,10 +616,11 @@ elif nav == "Queue":
     <div class="panel"><h3>Research queue</h3>
     <div class="empty"><b>Scores arrive in Phase 2 — nothing here is a recommendation.</b><br>
     The deterministic engines (quality · inflection · valuation · expectations · risk caps)
-    are being wired now. Until then the queue stays honestly empty rather than inventing ideas.</div>
-    </div>""", unsafe_allow_html=True)
+    are being wired now. Until then the queue stays honestly empty rather than inventing
+    ideas.</div></div>""", unsafe_allow_html=True)
     st.write("")
-    st.markdown('<div class="panel"><h3>The asymmetry test — worked example</h3>', unsafe_allow_html=True)
+    st.markdown('<div class="panel"><h3>The asymmetry test — worked example</h3>',
+                unsafe_allow_html=True)
     scen = [("Bear", 25, -60, -15.0, "loss"), ("Base", 45, 40, 18.0, "info"),
             ("Bull", 25, 250, 62.5, "up"), ("Outlier", 5, 700, 35.0, "opt")]
     rows = ""
@@ -603,9 +636,9 @@ elif nav == "Queue":
       <span class="pill warn">challenge every assumption above AR 4</span>
     </div>
     <p style="color:var(--muted);font-size:13px;margin-top:12px">
-    AR = (P·bull upside + P·outlier upside) ÷ (P·permanent loss). Permanent loss is an explicit,
-    justified assumption — never silently equated to a drawdown. If it is unknown, the company
-    is UNRANKED, not flattered.</p></div>""", unsafe_allow_html=True)
+    AR = (P·bull upside + P·outlier upside) ÷ (P·permanent loss). Permanent loss is an
+    explicit, justified assumption — never silently equated to a drawdown. If it is unknown,
+    the company is UNRANKED, not flattered.</p></div>""", unsafe_allow_html=True)
     st.write("")
     st.markdown("""
     <div class="panel"><h3>Hard brakes — applied after any model speaks</h3>
@@ -622,23 +655,24 @@ elif nav == "Queue":
 elif nav == "Journal":
     st.markdown('<div class="panel"><h3>Decision journal</h3>'
                 '<span class="chip snap">PRIVATE · never sent to free-tier models</span>'
-                '<p style="color:var(--muted);font-size:13px;margin:10px 0 0">Record every thesis '
-                '<i>before</i> outcomes are known. This is the raw material of calibration.</p></div>',
-                unsafe_allow_html=True)
+                '<p style="color:var(--muted);font-size:13px;margin:10px 0 0">Record every '
+                'thesis <i>before</i> outcomes are known. This is the raw material of '
+                'calibration.</p></div>', unsafe_allow_html=True)
     st.write("")
     J = journal_rows()
     editing = st.session_state.get("j_edit")
     with st.form("jform", clear_on_submit=True):
         f1, f2, f3 = st.columns([2.4, 1, 1.4])
         with f1:
-            title = st.text_input("Thesis title", value=editing["title"] if editing else "",
-                                  placeholder="e.g. Grid-equipment bottleneck, second-order supplier")
+            title = st.text_input("Thesis title",
+                                  value=editing["title"] if editing else "",
+                                  placeholder="e.g. Grid-equipment bottleneck, 2nd-order supplier")
         with f2:
             ticker = st.text_input("Ticker", value=editing["ticker"] if editing else "")
         with f3:
-            stance = st.selectbox("Stance", ["Thesis forming", "Watching", "Invalidated", "Rejected"],
-                                  index=["Thesis forming", "Watching", "Invalidated", "Rejected"]
-                                  .index(editing["stance"]) if editing else 0)
+            stances = ["Thesis forming", "Watching", "Invalidated", "Rejected"]
+            stance = st.selectbox("Stance", stances,
+                                  index=stances.index(editing["stance"]) if editing else 0)
         body = st.text_area("Evidence & reasoning (cite sources)",
                             value=editing["body"] if editing else "", height=110)
         s1, s2 = st.columns([1, 1])
@@ -655,12 +689,15 @@ elif nav == "Journal":
             else:
                 try:
                     if editing:
-                        execute("UPDATE journal SET title=%s,ticker=%s,stance=%s,body=%s WHERE id=%s",
-                                (title.strip(), ticker.strip().upper(), stance, body, editing["id"]))
+                        execute("UPDATE journal SET title=%s,ticker=%s,stance=%s,body=%s "
+                                "WHERE id=%s",
+                                (title.strip(), ticker.strip().upper(), stance, body,
+                                 editing["id"]))
                         st.session_state.pop("j_edit", None)
                         st.toast("Entry updated ✓", icon="✏️")
                     else:
-                        execute("INSERT INTO journal(title,ticker,stance,body) VALUES(%s,%s,%s,%s)",
+                        execute("INSERT INTO journal(title,ticker,stance,body) "
+                                "VALUES(%s,%s,%s,%s)",
                                 (title.strip(), ticker.strip().upper(), stance, body))
                         st.toast("Entry recorded ✓", icon="📓")
                     st.cache_data.clear()
@@ -668,11 +705,12 @@ elif nav == "Journal":
                 except Exception as e:
                     st.toast(f"Save failed: {e}", icon="⚠️")
 
-    js = st.text_input("Search journal", key="j_search", placeholder="filter by title / ticker…")
+    js = st.text_input("Search journal", key="j_search",
+                       placeholder="filter by title / ticker…")
     if len(J):
         if js.strip():
-            m = J.title.str.contains(js, case=False, na=False) | \
-                J.ticker.str.contains(js, case=False, na=False)
+            m = (J.title.str.contains(js, case=False, na=False) |
+                 J.ticker.str.contains(js, case=False, na=False))
             J = J[m]
         tones = {"Thesis forming": "info", "Watching": "warn",
                  "Invalidated": "loss", "Rejected": "loss"}
@@ -681,14 +719,14 @@ elif nav == "Journal":
             st.markdown(f'<div class="jcard"><h4>{r.title} '
                         f'<span class="pill {tone}">{r.stance}</span> '
                         f'<span class="pill">{r.ticker or "—"}</span></h4>'
-                        f'<div class="meta">{str(r.created)[:16]}</div><p>{r.body or ""}</p></div>',
-                        unsafe_allow_html=True)
+                        f'<div class="meta">{str(r.created)[:16]}</div>'
+                        f'<p>{r.body or ""}</p></div>', unsafe_allow_html=True)
             e1, e2, _ = st.columns([1, 1, 3])
             with e1:
                 if st.button("Edit", key=f"je{r.id}"):
                     st.session_state["j_edit"] = {"id": int(r.id), "title": r.title,
-                                                  "ticker": r.ticker or "", "stance": r.stance,
-                                                  "body": r.body or ""}
+                                                  "ticker": r.ticker or "",
+                                                  "stance": r.stance, "body": r.body or ""}
                     st.rerun()
             with e2:
                 if st.button("Delete", key=f"jd{r.id}"):
@@ -705,7 +743,8 @@ elif nav == "Journal":
             if st.button("↩️ Undo last delete"):
                 u = st.session_state.pop("undo_j")
                 try:
-                    execute("INSERT INTO journal(title,ticker,stance,body) VALUES(%s,%s,%s,%s)",
+                    execute("INSERT INTO journal(title,ticker,stance,body) "
+                            "VALUES(%s,%s,%s,%s)",
                             (u["title"], u["ticker"], u["stance"], u["body"]))
                     st.cache_data.clear()
                     st.toast("Restored ✓", icon="↩️")
@@ -722,21 +761,23 @@ elif nav == "Calibration":
         P = query("SELECT p_success, outcome, selected FROM predictions")
     except Exception:
         P = pd.DataFrame()
-    resolved = P[P.outcome.notna()] if len(P) and "outcome" in P else pd.DataFrame()
+    resolved = P[P.outcome.notna()] if len(P) and "outcome" in P.columns else pd.DataFrame()
     st.markdown('<div class="panel"><h3>Probability calibration</h3>', unsafe_allow_html=True)
     if len(resolved):
         brier = ((resolved.p_success - resolved.outcome) ** 2).mean()
-        st.markdown(f'<div class="metric-grid"><div class="card up"><div class="lbl">Brier score'
-                    f'</div><div class="num">{brier:.3f}</div><div class="sub">lower = better '
-                    f'calibrated</div></div><div class="card info"><div class="lbl">Resolved cases'
-                    f'</div><div class="num">{len(resolved)}</div><div class="sub">selected + rejected'
-                    f'</div></div></div>', unsafe_allow_html=True)
-    else:
-        st.markdown(f'<div class="empty"><b>N/A — no resolved outcomes yet, and that is honest.</b><br>'
-                    f'{len(P)} predictions logged so far. Candidates assigned 20% success should '
-                    f'succeed ~20% of the time; we will only claim calibration once outcomes '
-                    f'resolve. Every rejected company is logged too — no survivorship bias.</div>',
+        st.markdown(f'<div class="metric-grid"><div class="card up"><div class="lbl">'
+                    f'Brier score</div><div class="num">{brier:.3f}</div>'
+                    f'<div class="sub">lower = better calibrated</div></div>'
+                    f'<div class="card info"><div class="lbl">Resolved cases</div>'
+                    f'<div class="num">{len(resolved)}</div>'
+                    f'<div class="sub">selected + rejected</div></div></div>',
                     unsafe_allow_html=True)
+    else:
+        st.markdown(f'<div class="empty"><b>N/A — no resolved outcomes yet, and that is '
+                    f'honest.</b><br>{len(P)} predictions logged so far. Candidates assigned '
+                    f'20% success should succeed ~20% of the time; we will only claim '
+                    f'calibration once outcomes resolve. Every rejected company is logged '
+                    f'too — no survivorship bias.</div>', unsafe_allow_html=True)
     st.markdown("""
     <p style="color:var(--muted);font-size:13px;margin-top:14px">
     Brier = mean( (predicted − outcome)² ). Reliability bins and a comparison against simple
