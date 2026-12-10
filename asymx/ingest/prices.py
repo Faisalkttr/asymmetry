@@ -5,7 +5,7 @@ def twelvedata_eod(symbols):
     key = os.environ["TWELVEDATA_API_KEY"]; out = {}
     for i, sym in enumerate(symbols):
         r = requests.get("https://api.twelvedata.com/time_series",
-            params={"symbol": sym, "interval": "1day", "outputsize": 30, "apikey": key}, timeout=30)
+            params={"symbol": sym, "interval": "1day", "outputsize": 70, "apikey": key}, timeout=30)
         j = r.json()
         if j.get("status") == "error": out[sym] = None
         else: out[sym] = j.get("values", [])
