@@ -1,10 +1,8 @@
-# app/streamlit_app.py — ASYM-X · COMMAND DECK (security-hardened build)
-# Fixes per technical review:
-#   1) Stored XSS: ALL user-entered and DB-derived text escaped via _esc() before HTML render.
-#   2) No DDL in app: ensure_tables() removed. App reads/writes data only; schema.sql owns structure.
-#   3) Dispatch gated: explicit confirmation checkbox + 60s cooldown (protects Actions minutes & price quota).
-#   4) Filings-freshness chip + access-control note.
-# Secrets required: NEON_DSN, GH_REPO, GH_PAT (fine-grained, Actions:Read&Write, THIS repo only).
+# app/streamlit_app.py — ASYM-X · COMMAND DECK (fast + security-hardened)
+# Speed: single boot connection, no separate online probe, non-blocking fonts,
+#        lazy page queries, 300s cache.
+# Security: all user/DB text escaped via _esc(); no DDL in app; dispatch gated.
+# Secrets: NEON_DSN, GH_REPO, GH_PAT (fine-grained, Actions read+write, this repo only).
 
 import html as _html
 import json
@@ -18,12 +16,17 @@ st.set_page_config(page_title="ASYM-X · Command Deck", page_icon="◮",
                    layout="wide", initial_sidebar_state="collapsed")
 
 def _esc(s):
-    """Escape any text before it enters raw HTML. Prevents stored XSS."""
     return _html.escape("" if s is None else str(s), quote=True)
 
-# ─────────────────────────── design system ───────────────────────────
+# Non-blocking fonts (display=swap paints text immediately in fallback).
+st.markdown(
+    '<link rel="preconnect" href="https://fonts.googleapis.com">'
+    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?'
+    'family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600'
+    '&display=swap">', unsafe_allow_html=True)
+
 CSS = """
-@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
 :root{
   --ink:#0a0d13; --ink2:#0e131c; --surface:#141a26; --surface2:#1a2231;
   --line:#26334a; --text:#f4efe6; --muted:#94a1b6;
@@ -45,7 +48,6 @@ header[data-testid="stHeader"]{background:transparent;}
 *::-webkit-scrollbar-track{background:var(--ink2);border-radius:8px;}
 *::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--up2),var(--info));
   border-radius:8px;border:2px solid var(--ink2);}
-*::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,var(--up),var(--opt));}
 *{scrollbar-width:thin;scrollbar-color:var(--up2) var(--ink2);}
 
 .brand{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin:2px 0 4px;}
@@ -76,7 +78,6 @@ div[role="radiogroup"] label p{font-size:14px;}
   font-family:'Space Grotesk';padding:8px 18px;transition:all .18s;}
 .stButton>button:hover{border-color:var(--up);box-shadow:0 0 16px rgba(84,242,138,.22);
   transform:translateY(-1px);}
-.stButton>button:active{transform:translateY(0);}
 .stButton>button:disabled{opacity:.45;cursor:not-allowed;}
 .stTextInput input,.stTextArea textarea,.stSelectbox div[data-baseweb="select"]>div,
 .stMultiSelect div[data-baseweb="select"]>div{background:var(--surface)!important;
@@ -152,8 +153,8 @@ a{color:var(--info);}
 """
 st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 
-# ─────────────────────────── data layer (READ/WRITE only — no DDL) ───────────────────────────
-SNAPSHOT = {"candidates": 6013, "universe": 190, "facts": 219320, "filings": 1476}
+# ─────────────────────────── data layer (READ/WRITE only, no DDL) ───────────────────────────
+SNAPSHOT = {"candidates": 6013, "universe": 0, "facts": 248423, "filings": 1476}
 SNAP_FORMS = [("4", 516), ("424B2", 279), ("8-K", 155), ("144", 149), ("6-K", 100),
               ("FWP", 40), ("SCHEDULE 13G/A", 22), ("3", 18), ("SCHEDULE 13D/A", 17),
               ("10-Q", 14)]
@@ -168,8 +169,7 @@ def dsn():
     except Exception:
         return ""
 
-def _run(sql, params=None, attempts=3, timeout=20):
-    import time
+def _run(sql, params=None, attempts=2, timeout=20):
     import psycopg
     last = None
     for a in range(attempts):
@@ -178,60 +178,51 @@ def _run(sql, params=None, attempts=3, timeout=20):
                 return pd.read_sql(sql, c, params=params)
         except Exception as e:
             last = e
-            time.sleep(1.5 * (a + 1))
     raise last
-
-@st.cache_data(ttl=120, show_spinner=False)
-def query(sql, params=None):
-    return _run(sql, params)
 
 def execute(sql, params=None):
     _run(sql, params, attempts=2, timeout=15)
 
-def online():
+@st.cache_data(ttl=300, show_spinner=False)
+def boot():
+    """ONE connection, all header queries. Returns None if DB unreachable."""
+    import psycopg
     if not dsn():
-        return False
+        return None
     try:
-        _run("SELECT 1 AS ok", attempts=2, timeout=15)
-        return True
-    except Exception:
-        return False
-
-@st.cache_data(ttl=120, show_spinner=False)
-def health():
-    try:
-        r = query("""SELECT (SELECT COUNT(*) FROM companies) candidates,
-          (SELECT COUNT(*) FROM companies WHERE active) universe,
-          (SELECT COUNT(*) FROM facts) facts,
-          (SELECT COUNT(*) FROM filings) filings""")
-        return {k: int(r.iloc[0][k]) for k in SNAPSHOT}, True
-    except Exception:
-        return dict(SNAPSHOT), False
-
-@st.cache_data(ttl=120, show_spinner=False)
-def freshness():
-    try:
-        r = query("SELECT MAX(filed) AS latest FROM filings")
-        v = r.iloc[0]["latest"]
-        return str(v)[:10] if v is not None else None
+        with psycopg.connect(dsn(), connect_timeout=20) as c:
+            h = pd.read_sql("""SELECT (SELECT COUNT(*) FROM companies) candidates,
+                 (SELECT COUNT(*) FROM companies WHERE active) universe,
+                 (SELECT COUNT(*) FROM facts) facts,
+                 (SELECT COUNT(*) FROM filings) filings,
+                 (SELECT MAX(filed) FROM filings) latest""", c).iloc[0]
+            f = pd.read_sql("""SELECT form, COUNT(*) n FROM filings
+                 GROUP BY form ORDER BY n DESC LIMIT 10""", c)
+            try:
+                q = pd.read_sql("""SELECT status, reason_code, COUNT(*) n
+                     FROM qualification_log WHERE as_of=CURRENT_DATE
+                     GROUP BY status, reason_code ORDER BY n DESC""", c)
+            except Exception:
+                q = pd.DataFrame(columns=["status", "reason_code", "n"])
+            try:
+                b = pd.read_sql("""SELECT day, provider, calls, tokens FROM llm_budget
+                     ORDER BY day DESC, provider""", c)
+            except Exception:
+                b = pd.DataFrame(columns=["day", "provider", "calls", "tokens"])
+        return {"candidates": int(h.candidates), "universe": int(h.universe),
+                "facts": int(h.facts), "filings": int(h.filings),
+                "latest": str(h.latest)[:10] if h.latest is not None else None,
+                "forms": [(r.form, int(r.n)) for r in f.itertuples()],
+                "qual": q, "budget": b}
     except Exception:
         return None
 
-@st.cache_data(ttl=120, show_spinner=False)
-def forms():
-    try:
-        d = query("""SELECT form, COUNT(*) n FROM filings GROUP BY form
-                     ORDER BY n DESC LIMIT 10""")
-        return [(r.form, int(r.n)) for r in d.itertuples()], True
-    except Exception:
-        return list(SNAP_FORMS), False
-
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def universe_rows():
     global LAST_ERROR
     tags = list(REV_TAGS)
     try:
-        d = query("""
+        d = _run("""
             SELECT c.cik, c.ticker, c.name, c.exchange,
                    lr.val AS revenue, lr.period_end AS period,
                    COALESCE(q.n, 0) AS quarters
@@ -254,30 +245,31 @@ def universe_rows():
 @st.cache_data(ttl=60, show_spinner=False)
 def watchlist():
     try:
-        return set(query("SELECT cik FROM watchlist").cik.astype(str))
+        return set(_run("SELECT cik FROM watchlist").cik.astype(str))
     except Exception:
         return set()
 
 @st.cache_data(ttl=60, show_spinner=False)
 def saved_views():
     try:
-        return query("SELECT name, payload FROM views ORDER BY name")
+        return _run("SELECT name, payload FROM views ORDER BY name")
     except Exception:
         return pd.DataFrame(columns=["name", "payload"])
 
 @st.cache_data(ttl=60, show_spinner=False)
 def journal_rows():
     try:
-        return query("SELECT id, created, title, ticker, stance, body "
-                     "FROM journal ORDER BY id DESC")
+        return _run("SELECT id, created, title, ticker, stance, body "
+                    "FROM journal ORDER BY id DESC")
     except Exception:
         return pd.DataFrame(columns=["id", "created", "title", "ticker", "stance", "body"])
 
 # ─────────────────────────── chrome ───────────────────────────
-LIVE = online()
-H, h_live = health()
-F, f_live = forms()
-FRESH = freshness()
+B = boot()
+LIVE = B is not None
+H = {k: B[k] for k in SNAPSHOT} if LIVE else dict(SNAPSHOT)
+F = B["forms"] if LIVE else list(SNAP_FORMS)
+FRESH = B["latest"] if LIVE else None
 
 st.markdown(
     '<div class="brand"><h1>◮ ASYM<em>-X</em></h1>'
@@ -381,14 +373,30 @@ if nav == "Command":
         </div>""", unsafe_allow_html=True)
 
     st.write("")
-    try:
-        bud = query("SELECT day, provider, calls, tokens FROM llm_budget "
-                    "ORDER BY day DESC, provider")
-    except Exception:
-        bud = pd.DataFrame()
+    st.markdown('<div class="panel"><h3>Qualification decisions today</h3>',
+                unsafe_allow_html=True)
+    Q = B["qual"] if LIVE else pd.DataFrame(columns=["status", "reason_code", "n"])
+    if len(Q):
+        tones = {"QUALIFIED": "up", "INELIGIBLE": "loss", "INDETERMINATE": "warn"}
+        body = ""
+        for r in Q.itertuples():
+            tone = tones.get(r.status, "info")
+            body += (f"<tr><td><span class='pill {tone}'>{_esc(r.status)}</span></td>"
+                     f"<td>{_esc(r.reason_code) or '—'}</td><td>{int(r.n):,}</td></tr>")
+        st.markdown(f'<div class="tblwrap"><table class="tbl"><thead><tr>'
+                    f'<th>Status</th><th>Reason</th><th>Count</th></tr></thead>'
+                    f'<tbody>{body}</tbody></table></div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="empty"><b>No qualification decisions logged today.</b><br>'
+                    'Run the daily pipeline to evaluate candidates.</div>',
+                    unsafe_allow_html=True)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    st.write("")
     st.markdown('<div class="panel"><h3>AI budget ledger</h3>', unsafe_allow_html=True)
-    if len(bud):
-        st.dataframe(bud, use_container_width=True, hide_index=True)
+    Bud = B["budget"] if LIVE else pd.DataFrame()
+    if len(Bud):
+        st.dataframe(Bud, use_container_width=True, hide_index=True)
     else:
         st.markdown('<div class="empty"><b>No model calls yet — and that is correct.</b><br>'
                     'Phase 1 is deterministic: Python reads every filing. The analyst team '
@@ -560,7 +568,7 @@ elif nav == "Universe":
             row = U[U.ticker == pick].iloc[0]
             cik = str(row.cik)
             try:
-                facts = query("""SELECT tag, val, unit, period_end, form, accession, filed
+                facts = _run("""SELECT tag, val, unit, period_end, form, accession, filed
                                  FROM facts WHERE cik=%s
                                  ORDER BY period_end DESC LIMIT 24""", (cik,))
             except Exception:
@@ -660,7 +668,7 @@ elif nav == "Journal":
                 '<span class="chip snap">PRIVATE · never sent to free-tier models</span>'
                 '<p style="color:var(--muted);font-size:13px;margin:10px 0 0">Record every '
                 'thesis <i>before</i> outcomes are known. This is the raw material of '
-                'calibration. All entries are rendered as escaped text — never as code.</p></div>',
+                'calibration. All entries render as escaped text — never as code.</p></div>',
                 unsafe_allow_html=True)
     st.write("")
     J = journal_rows()
@@ -763,7 +771,7 @@ elif nav == "Journal":
 # ─────────────────────────── CALIBRATION ───────────────────────────
 elif nav == "Calibration":
     try:
-        P = query("SELECT p_success, outcome, selected FROM predictions")
+        P = _run("SELECT p_success, outcome, selected FROM predictions")
     except Exception:
         P = pd.DataFrame()
     resolved = P[P.outcome.notna()] if len(P) and "outcome" in P.columns else pd.DataFrame()
