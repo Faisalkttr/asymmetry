@@ -7,7 +7,7 @@ def test_sec_rejects_placeholder_ua():
         SEC("ASYM-X you@yourdomain.com")
         assert False, "Should have raised ValueError"
     except ValueError as e:
-        assert "real contact email" in str(e)
+        assert "placeholder email" in str(e)
 
 def test_sec_accepts_real_email():
     sec = SEC("ASYM-X Research john.doe@example.com")
