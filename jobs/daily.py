@@ -73,8 +73,24 @@ def main():
             c.commit()
     store.insert_facts(S.neon_dsn, fact_rows)
 
+    asof = str(date.today())
+    macro_rows = []
     for sid in SERIES:
-        observations(sid, str(date.today()))
+        for o in observations(sid, asof):
+            v = o.get("value")
+            if v in (None, "", "."):
+                continue
+            try:
+                macro_rows.append((sid, asof, o["date"], float(v)))
+            except Exception:
+                continue
+    if macro_rows:
+        with store.conn(S.neon_dsn) as c:
+            with c.cursor() as cur:
+                cur.executemany(
+                    """INSERT INTO macro(series,asof,obs_date,val)
+                       VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""", macro_rows)
+            c.commit()
     print(store.counts(S.neon_dsn))
 
 if __name__ == "__main__":
