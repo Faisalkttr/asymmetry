@@ -2,10 +2,14 @@ import time, requests, re
 from datetime import date
 
 class SEC:
-    """Fair-access: <=10 req/s aggregate; self-limit 5 req/s. UA MUST contain a real contact email."""
+    """Fair-access: <=10 req/s aggregate; self-limit 5 req/s.
+    UA must CONTAIN a real contact email (SEC format: 'Name contact@domain.com')."""
     def __init__(self, user_agent: str):
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", user_agent):
-            raise ValueError(f"SEC UA must contain a real contact email: {user_agent}")
+        # Search for an email anywhere in the UA (not anchor the whole string).
+        if not re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", user_agent):
+            raise ValueError(
+                f"SEC UA must contain a real contact email, e.g. "
+                f"'ASYM-X Research you@yourdomain.com'. Got: {user_agent!r}")
         self.s = requests.Session()
         self.s.headers.update({"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"})
         self._last = 0.0
