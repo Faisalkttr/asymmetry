@@ -26,6 +26,7 @@ def main():
             break
         except Exception:
             continue
+
     with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
         active = c.execute("SELECT cik,ticker FROM companies WHERE active ORDER BY ticker").fetchall()
@@ -110,9 +111,12 @@ def main():
             break
 
     # ---- 5) refresh facts for active companies with new 10-K/10-Q ----
+    fact_rows = []
     for r in active:
         if r["cik"] in new_filing_ciks:
-            store.insert_facts(S.neon_dsn, facts_rows(r["cik"], sec.companyfacts(r["cik"])))
+            fact_rows += facts_rows(r["cik"], sec.companyfacts(r["cik"]))
+    if fact_rows:
+        store.insert_facts(S.neon_dsn, fact_rows)
 
     # ---- 6) macro vintages ----
     asof = today.isoformat()
