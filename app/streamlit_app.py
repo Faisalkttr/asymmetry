@@ -1,12 +1,14 @@
-# app/streamlit_app.py — ASYM-X · COMMAND DECK (complete build)
-# Full replacement. Fixes included:
-#   1) DB connections now wait up to 20s and retry 3x (Neon free plan sleeps after idle).
-#   2) Universe query corrected to = ANY(%s) (list) instead of IN %s (tuple).
-#   3) Universe page now shows the REAL error message instead of a vague one.
-# Secrets required: NEON_DSN, GH_REPO, GH_PAT
-# Snapshot fallback mirrors the 09-Dec-2026 export (6,013 / 190 / 219,320 / 1,476).
+# app/streamlit_app.py — ASYM-X · COMMAND DECK (security-hardened build)
+# Fixes per technical review:
+#   1) Stored XSS: ALL user-entered and DB-derived text escaped via _esc() before HTML render.
+#   2) No DDL in app: ensure_tables() removed. App reads/writes data only; schema.sql owns structure.
+#   3) Dispatch gated: explicit confirmation checkbox + 60s cooldown (protects Actions minutes & price quota).
+#   4) Filings-freshness chip + access-control note.
+# Secrets required: NEON_DSN, GH_REPO, GH_PAT (fine-grained, Actions:Read&Write, THIS repo only).
 
+import html as _html
 import json
+import time as _time
 import datetime as dt
 import streamlit as st
 import pandas as pd
@@ -14,6 +16,10 @@ import requests
 
 st.set_page_config(page_title="ASYM-X · Command Deck", page_icon="◮",
                    layout="wide", initial_sidebar_state="collapsed")
+
+def _esc(s):
+    """Escape any text before it enters raw HTML. Prevents stored XSS."""
+    return _html.escape("" if s is None else str(s), quote=True)
 
 # ─────────────────────────── design system ───────────────────────────
 CSS = """
@@ -71,6 +77,7 @@ div[role="radiogroup"] label p{font-size:14px;}
 .stButton>button:hover{border-color:var(--up);box-shadow:0 0 16px rgba(84,242,138,.22);
   transform:translateY(-1px);}
 .stButton>button:active{transform:translateY(0);}
+.stButton>button:disabled{opacity:.45;cursor:not-allowed;}
 .stTextInput input,.stTextArea textarea,.stSelectbox div[data-baseweb="select"]>div,
 .stMultiSelect div[data-baseweb="select"]>div{background:var(--surface)!important;
   border:1px solid var(--line)!important;border-radius:12px!important;color:var(--text)!important;}
@@ -136,7 +143,8 @@ a{color:var(--info);}
   padding:14px 16px;margin:10px 0;}
 .jcard h4{margin:0 0 4px;font-size:15px;}
 .jcard .meta{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--muted);}
-.jcard p{font-size:13.5px;color:var(--text);line-height:1.55;margin:8px 0 4px;}
+.jcard p{font-size:13.5px;color:var(--text);line-height:1.55;margin:8px 0 4px;
+  white-space:pre-wrap;word-break:break-word;}
 @media(max-width:720px){
   [data-testid="column"]{width:100%!important;flex:1 1 100%!important;min-width:100%!important;}
   .bar-row{grid-template-columns:88px 1fr 60px;}
@@ -144,7 +152,7 @@ a{color:var(--info);}
 """
 st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 
-# ─────────────────────────── data layer ───────────────────────────
+# ─────────────────────────── data layer (READ/WRITE only — no DDL) ───────────────────────────
 SNAPSHOT = {"candidates": 6013, "universe": 190, "facts": 219320, "filings": 1476}
 SNAP_FORMS = [("4", 516), ("424B2", 279), ("8-K", 155), ("144", 149), ("6-K", 100),
               ("FWP", 40), ("SCHEDULE 13G/A", 22), ("3", 18), ("SCHEDULE 13D/A", 17),
@@ -161,7 +169,6 @@ def dsn():
         return ""
 
 def _run(sql, params=None, attempts=3, timeout=20):
-    """Patient connector: Neon free tier sleeps after idle, so wake it with retries."""
     import time
     import psycopg
     last = None
@@ -178,6 +185,9 @@ def _run(sql, params=None, attempts=3, timeout=20):
 def query(sql, params=None):
     return _run(sql, params)
 
+def execute(sql, params=None):
+    _run(sql, params, attempts=2, timeout=15)
+
 def online():
     if not dsn():
         return False
@@ -186,31 +196,6 @@ def online():
         return True
     except Exception:
         return False
-
-def execute(sql, params=None):
-    _run(sql, params, attempts=2, timeout=15)
-    return None
-
-def ensure_tables():
-    if not dsn():
-        return
-    import psycopg
-    ddl = [
-        """CREATE TABLE IF NOT EXISTS journal(id SERIAL PRIMARY KEY,
-           created TIMESTAMPTZ DEFAULT now(), title TEXT NOT NULL,
-           ticker TEXT, stance TEXT, body TEXT)""",
-        """CREATE TABLE IF NOT EXISTS watchlist(cik TEXT PRIMARY KEY,
-           ticker TEXT, added TIMESTAMPTZ DEFAULT now())""",
-        """CREATE TABLE IF NOT EXISTS views(id SERIAL PRIMARY KEY,
-           name TEXT UNIQUE, payload TEXT, created TIMESTAMPTZ DEFAULT now())""",
-    ]
-    try:
-        with psycopg.connect(dsn(), connect_timeout=15) as c:
-            for s in ddl:
-                c.execute(s)
-            c.commit()
-    except Exception:
-        pass
 
 @st.cache_data(ttl=120, show_spinner=False)
 def health():
@@ -222,6 +207,15 @@ def health():
         return {k: int(r.iloc[0][k]) for k in SNAPSHOT}, True
     except Exception:
         return dict(SNAPSHOT), False
+
+@st.cache_data(ttl=120, show_spinner=False)
+def freshness():
+    try:
+        r = query("SELECT MAX(filed) AS latest FROM filings")
+        v = r.iloc[0]["latest"]
+        return str(v)[:10] if v is not None else None
+    except Exception:
+        return None
 
 @st.cache_data(ttl=120, show_spinner=False)
 def forms():
@@ -280,16 +274,18 @@ def journal_rows():
         return pd.DataFrame(columns=["id", "created", "title", "ticker", "stance", "body"])
 
 # ─────────────────────────── chrome ───────────────────────────
-ensure_tables()
 LIVE = online()
 H, h_live = health()
 F, f_live = forms()
+FRESH = freshness()
 
 st.markdown(
     '<div class="brand"><h1>◮ ASYM<em>-X</em></h1>'
     + ('<span class="chip live"><i></i>PHASE 1 · FOUNDATION LIVE</span>' if LIVE
        else '<span class="chip snap">OFFLINE · LAST SNAPSHOT</span>')
-    + f'<span class="chip">{dt.date.today():%d %b %Y}</span></div>'
+    + f'<span class="chip">{dt.date.today():%d %b %Y}</span>'
+    + (f'<span class="chip">filings thru {_esc(FRESH)}</span>' if FRESH else '')
+    + '</div>'
     '<p class="tagline">An evidence engine with adversarial reasoning — not an oracle. '
     'It scans filings, detects change before consensus, tests the economics, and hands you '
     'a short list for human investigation. <b>Research queue only. No automatic trading.</b></p>',
@@ -298,9 +294,12 @@ st.markdown(
 nav = st.radio("nav", ["Command", "Universe", "Queue", "Journal", "Calibration"],
                horizontal=True, label_visibility="collapsed", key="nav")
 
-a, b, c = st.columns([1.4, 1, 2.2])
+a, b, c = st.columns([1.6, 1, 2])
 with a:
-    if st.button("▶  Run daily pipeline"):
+    confirm = st.checkbox("I understand this spends Actions minutes + price quota",
+                          key="dispatch_confirm")
+    cooldown = (_time.time() - st.session_state.get("last_dispatch", 0)) < 60
+    if st.button("▶  Run daily pipeline", disabled=(not confirm) or cooldown):
         try:
             r = requests.post(
                 f"https://api.github.com/repos/{st.secrets['GH_REPO']}"
@@ -308,11 +307,14 @@ with a:
                 headers={"Authorization": f"Bearer {st.secrets['GH_PAT']}",
                          "Accept": "application/vnd.github+json"},
                 json={"ref": "main"}, timeout=20)
-            st.toast("Pipeline dispatched ✓" if r.status_code == 204
-                     else f"Dispatch failed ({r.status_code}) — check GH_REPO / GH_PAT",
-                     icon="✅" if r.status_code == 204 else "⚠️")
+            if r.status_code == 204:
+                st.session_state["last_dispatch"] = _time.time()
+                st.toast("Pipeline dispatched ✓", icon="✅")
+            else:
+                st.toast(f"Dispatch failed ({r.status_code}) — check GH_REPO / GH_PAT",
+                         icon="⚠️")
         except Exception as e:
-            st.toast(f"Dispatch error: {e}", icon="⚠️")
+            st.toast(f"Dispatch error: {_esc(e)}", icon="⚠️")
 with b:
     if st.button("⟳  Refresh data"):
         st.cache_data.clear()
@@ -357,7 +359,7 @@ if nav == "Command":
         rows = ""
         for i, (form, n) in enumerate(F):
             w = max(3, round(n / mx * 100))
-            rows += (f'<div class="bar-row"><span class="f">{form}</span>'
+            rows += (f'<div class="bar-row"><span class="f">{_esc(form)}</span>'
                      f'<span class="bar" style="width:{w}%;background:linear-gradient(90deg,'
                      f'{HUES[i % len(HUES)]}88,{HUES[i % len(HUES)]})"></span>'
                      f'<span class="v">{n:,}</span></div>')
@@ -446,7 +448,7 @@ elif nav == "Universe":
                     st.toast("View saved ✓", icon="💾")
                     st.rerun()
                 except Exception as e:
-                    st.toast(f"Save failed: {e}", icon="⚠️")
+                    st.toast(f"Save failed: {_esc(e)}", icon="⚠️")
     r1, r2 = st.columns([1, 3])
     with r1:
         if st.button("Reset filters"):
@@ -462,14 +464,14 @@ elif nav == "Universe":
                 st.toast("View deleted", icon="🗑")
                 st.rerun()
             except Exception as e:
-                st.toast(f"Delete failed: {e}", icon="⚠️")
+                st.toast(f"Delete failed: {_esc(e)}", icon="⚠️")
     st.markdown('</div>', unsafe_allow_html=True)
     st.write("")
 
     if not u_live:
         st.markdown(f'<div class="empty"><b>Could not load the universe.</b><br>'
                     f'<span style="color:var(--muted);font-size:12px">'
-                    f'{LAST_ERROR or "connection timed out"}</span><br><br>'
+                    f'{_esc(LAST_ERROR) or "connection timed out"}</span><br><br>'
                     f'Press <b>⟳ Refresh data</b> above. If the database was asleep, '
                     f'the second try usually works.</div>', unsafe_allow_html=True)
     else:
@@ -502,10 +504,10 @@ elif nav == "Universe":
             for r in d.itertuples():
                 star = "★" if str(r.cik) in WL else "☆"
                 rev = f"${r.revenue/1e6:,.0f}M" if r.revenue else "—"
-                body += (f"<tr><td>{star} {r.ticker}</td><td>{r.name}</td>"
-                         f"<td>{r.exchange}</td><td>{rev}</td>"
-                         f"<td><span class='pill info'>{r.quarters} qtrs</span></td>"
-                         f"<td>{r.period or '—'}</td></tr>")
+                body += (f"<tr><td>{star} {_esc(r.ticker)}</td><td>{_esc(r.name)}</td>"
+                         f"<td>{_esc(r.exchange)}</td><td>{rev}</td>"
+                         f"<td><span class='pill info'>{int(r.quarters)} qtrs</span></td>"
+                         f"<td>{_esc(r.period) if r.period else '—'}</td></tr>")
             st.markdown(f'<div class="tblwrap"><table class="tbl"><thead><tr>'
                         f'<th>Ticker</th><th>Company</th><th>Exch</th><th>Latest revenue</th>'
                         f'<th>History</th><th>Period</th></tr></thead><tbody>{body}</tbody>'
@@ -529,7 +531,7 @@ elif nav == "Universe":
                     st.toast(f"{len(bulk)} added ✓", icon="★")
                     st.rerun()
                 except Exception as e:
-                    st.toast(f"Failed: {e}", icon="⚠️")
+                    st.toast(f"Failed: {_esc(e)}", icon="⚠️")
         with b2:
             if st.button("Remove selected") and bulk:
                 removed = [(str(U[U.ticker == t].iloc[0].cik), t) for t in bulk]
@@ -541,7 +543,7 @@ elif nav == "Universe":
                     st.toast(f"{len(removed)} removed", icon="🗑")
                     st.rerun()
                 except Exception as e:
-                    st.toast(f"Failed: {e}", icon="⚠️")
+                    st.toast(f"Failed: {_esc(e)}", icon="⚠️")
         with b3:
             if st.button("Undo") and st.session_state.get("undo_wl"):
                 try:
@@ -552,7 +554,7 @@ elif nav == "Universe":
                     st.toast("Restored ✓", icon="↩️")
                     st.rerun()
                 except Exception as e:
-                    st.toast(f"Undo failed: {e}", icon="⚠️")
+                    st.toast(f"Undo failed: {_esc(e)}", icon="⚠️")
 
         if pick != "—":
             row = U[U.ticker == pick].iloc[0]
@@ -564,9 +566,10 @@ elif nav == "Universe":
             except Exception:
                 facts = pd.DataFrame()
             starred = cik in WL
-            st.markdown(f'<div class="drawer"><h3 style="margin:0">{row.ticker} · {row.name}</h3>'
-                        f'<span class="chip">{row.exchange}</span> '
-                        f'<span class="chip">CIK {cik}</span> '
+            st.markdown(f'<div class="drawer"><h3 style="margin:0">{_esc(row.ticker)} · '
+                        f'{_esc(row.name)}</h3>'
+                        f'<span class="chip">{_esc(row.exchange)}</span> '
+                        f'<span class="chip">CIK {_esc(cik)}</span> '
                         f'<span class="chip">{int(row.quarters)} operating quarters</span></div>',
                         unsafe_allow_html=True)
             t1, t2 = st.columns([1, 2])
@@ -583,10 +586,10 @@ elif nav == "Universe":
                         st.cache_data.clear()
                         st.rerun()
                     except Exception as e:
-                        st.toast(f"Failed: {e}", icon="⚠️")
+                        st.toast(f"Failed: {_esc(e)}", icon="⚠️")
             with t2:
                 st.markdown(f'<a href="https://www.sec.gov/cgi-bin/browse-edgar?'
-                            f'action=getcompany&CIK={cik}&type=10-K&dateb=&owner=include'
+                            f'action=getcompany&CIK={_esc(cik)}&type=10-K&dateb=&owner=include'
                             f'&count=40" target="_blank">'
                             f'Open this company’s filings on SEC EDGAR ↗</a>',
                             unsafe_allow_html=True)
@@ -595,13 +598,13 @@ elif nav == "Universe":
                 for r in facts.itertuples():
                     acc = str(r.accession)
                     link = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
-                            f"{acc.replace('-', '')}/{acc}-index.htm")
+                            f"{acc.replace('-', '')}/{_esc(acc)}-index.htm")
                     val = float(r.val)
                     vs = f"${val/1e6:,.1f}M" if abs(val) >= 1e6 else f"{val:,.0f}"
-                    fb += (f"<tr><td>{r.tag}</td><td>{vs}</td><td>{r.period_end}</td>"
-                           f"<td>{r.form}</td>"
-                           f"<td><a href='{link}' target='_blank'>{acc}</a></td>"
-                           f"<td>{r.filed}</td></tr>")
+                    fb += (f"<tr><td>{_esc(r.tag)}</td><td>{vs}</td><td>{_esc(r.period_end)}</td>"
+                           f"<td>{_esc(r.form)}</td>"
+                           f"<td><a href='{link}' target='_blank'>{_esc(acc)}</a></td>"
+                           f"<td>{_esc(r.filed)}</td></tr>")
                 st.markdown(f'<div class="tblwrap"><table class="tbl"><thead><tr><th>Fact</th>'
                             f'<th>Value</th><th>Period</th><th>Form</th>'
                             f'<th>Accession (source)</th><th>Filed</th></tr></thead>'
@@ -651,13 +654,14 @@ elif nav == "Queue":
     <div class="rule">No clear thesis-invalidation condition → REJECT</div>
     </div>""", unsafe_allow_html=True)
 
-# ─────────────────────────── JOURNAL ───────────────────────────
+# ─────────────────────────── JOURNAL (XSS-safe) ───────────────────────────
 elif nav == "Journal":
     st.markdown('<div class="panel"><h3>Decision journal</h3>'
                 '<span class="chip snap">PRIVATE · never sent to free-tier models</span>'
                 '<p style="color:var(--muted);font-size:13px;margin:10px 0 0">Record every '
                 'thesis <i>before</i> outcomes are known. This is the raw material of '
-                'calibration.</p></div>', unsafe_allow_html=True)
+                'calibration. All entries are rendered as escaped text — never as code.</p></div>',
+                unsafe_allow_html=True)
     st.write("")
     J = journal_rows()
     editing = st.session_state.get("j_edit")
@@ -703,7 +707,7 @@ elif nav == "Journal":
                     st.cache_data.clear()
                     st.rerun()
                 except Exception as e:
-                    st.toast(f"Save failed: {e}", icon="⚠️")
+                    st.toast(f"Save failed: {_esc(e)}", icon="⚠️")
 
     js = st.text_input("Search journal", key="j_search",
                        placeholder="filter by title / ticker…")
@@ -716,11 +720,12 @@ elif nav == "Journal":
                  "Invalidated": "loss", "Rejected": "loss"}
         for r in J.itertuples():
             tone = tones.get(r.stance, "info")
-            st.markdown(f'<div class="jcard"><h4>{r.title} '
-                        f'<span class="pill {tone}">{r.stance}</span> '
-                        f'<span class="pill">{r.ticker or "—"}</span></h4>'
-                        f'<div class="meta">{str(r.created)[:16]}</div>'
-                        f'<p>{r.body or ""}</p></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="jcard"><h4>{_esc(r.title)} '
+                        f'<span class="pill {tone}">{_esc(r.stance)}</span> '
+                        f'<span class="pill">{_esc(r.ticker) if r.ticker else "—"}</span></h4>'
+                        f'<div class="meta">{_esc(str(r.created)[:16])}</div>'
+                        f'<p>{_esc(r.body) if r.body else ""}</p></div>',
+                        unsafe_allow_html=True)
             e1, e2, _ = st.columns([1, 1, 3])
             with e1:
                 if st.button("Edit", key=f"je{r.id}"):
@@ -738,7 +743,7 @@ elif nav == "Journal":
                         st.toast("Deleted — Undo available", icon="🗑")
                         st.rerun()
                     except Exception as e:
-                        st.toast(f"Delete failed: {e}", icon="⚠️")
+                        st.toast(f"Delete failed: {_esc(e)}", icon="⚠️")
         if st.session_state.get("undo_j"):
             if st.button("↩️ Undo last delete"):
                 u = st.session_state.pop("undo_j")
@@ -750,7 +755,7 @@ elif nav == "Journal":
                     st.toast("Restored ✓", icon="↩️")
                     st.rerun()
                 except Exception as e:
-                    st.toast(f"Undo failed: {e}", icon="⚠️")
+                    st.toast(f"Undo failed: {_esc(e)}", icon="⚠️")
     else:
         st.markdown('<div class="empty"><b>No entries yet.</b> Write the first thesis above — '
                     'before the outcome is known.</div>', unsafe_allow_html=True)
@@ -787,4 +792,7 @@ elif nav == "Calibration":
 st.write("")
 st.markdown('<p style="color:var(--muted);font-size:12px;text-align:center;padding:14px 0">'
             '◮ ASYM-X · built at $0 on Streamlit + GitHub + Neon + SEC EDGAR / FRED · '
-            'evidence first, judgment human.</p>', unsafe_allow_html=True)
+            'evidence first, judgment human.<br>'
+            'Access is controlled by Streamlit Cloud private-app viewer auth — keep this app '
+            'private. GH_PAT must be a fine-grained token scoped to Actions (read &amp; write) '
+            'on this repository only.</p>', unsafe_allow_html=True)
