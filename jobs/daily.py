@@ -2,17 +2,23 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date, timedelta
 from asymx.config import S
-from asymx import store
+from asymx import store, universe
 from asymx.ingest.sec import SEC, facts_rows
-from asymx.ingest.prices import twelvedata_eod, adv_dollar
+from asymx.ingest.prices import twelvedata_eod
 from asymx.ingest.fred import SERIES, observations
-from asymx.universe import latest_shares, operating_quarters, qualifies, SHELL_SIC
+
+def _median(xs):
+    xs = sorted(xs); n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
 
 def main():
+    today = date.today()
     sec = SEC(S.sec_ua)
+
+    # ---- 1) SEC daily index (walk back to latest published) -> filings ----
     idx_rows = []
     for back in range(0, 6):
-        d = date.today() - timedelta(days=back)
+        d = today - timedelta(days=back)
         if d.weekday() >= 5:
             continue
         try:
@@ -20,11 +26,10 @@ def main():
             break
         except Exception:
             continue
-
     with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
         active = c.execute("SELECT cik,ticker FROM companies WHERE active ORDER BY ticker").fetchall()
-        cands = c.execute("SELECT cik,ticker FROM companies WHERE NOT active ORDER BY ticker").fetchall()
+        cands = c.execute("SELECT cik,ticker,name,sic FROM companies WHERE NOT active ORDER BY ticker").fetchall()
 
     mine = [r for r in idx_rows if r["cik"] in known]
     if mine:
@@ -40,25 +45,57 @@ def main():
     if not idx_rows:
         print("no recent SEC index found (will retry next run)")
 
+    # ---- 2) refresh slice of active universe: store EOD prices + retention hysteresis ----
+    refresh = active[today.toordinal() % 2::2]
+    refresh_tickers = [r["ticker"] for r in refresh]
+    if refresh_tickers:
+        px = twelvedata_eod(refresh_tickers)
+        prow = []
+        for r in refresh:
+            for row in (px.get(r["ticker"]) or [])[:60]:
+                prow.append((r["cik"], row["datetime"][:10],
+                             float(row["close"]), float(row.get("volume", 0))))
+        if prow:
+            with store.conn(S.neon_dsn) as c:
+                with c.cursor() as cur:
+                    cur.executemany(
+                        """INSERT INTO prices(cik,trade_date,close,volume)
+                           VALUES(%s,%s,%s,%s)
+                           ON CONFLICT (cik,trade_date) DO UPDATE
+                           SET close=EXCLUDED.close, volume=EXCLUDED.volume""", prow)
+                c.commit()
+        for r in refresh:
+            rows = px.get(r["ticker"]) or []
+            closes = [float(x["close"]) for x in rows[:20] if float(x["close"]) > 0]
+            if len(closes) < 20:
+                continue
+            if _median(closes) <= universe.RETAIN["price"]:
+                store.set_active(S.neon_dsn, r["cik"], False)
+                universe.persist(S.neon_dsn, universe.QualificationResult(
+                    cik=r["cik"], as_of=today.isoformat(), status="INELIGIBLE",
+                    reason_code="FELL_BELOW_RETENTION_FLOOR", stage="retention"))
+
+    # ---- 3) Stage A + B over candidates (SEC only; no price credits spent) ----
     n_active = len(active)
     pass1 = []
     for r in cands[:600]:
         sub = sec.submissions(r["cik"])
-        a = universe.stage_a(sub, r["ticker"],
-                             sub.get("sic"), r["ticker"], date.today())
+        sic = sub.get("sic") or r["sic"]
+        a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
         if a[2]:
             universe.persist(S.neon_dsn, universe.assemble(
-                r["cik"], date.today(), a, ([], [], None, {}), ([], [], None, {})))
+                r["cik"], today, a, ([], [], None, {}), ([], [], None, {})))
             continue
         cf = sec.companyfacts(r["cik"])
-        b = universe.stage_b(cf, date.today())
+        b = universe.stage_b(cf, today)
         pass1.append((r, a, b, cf))
 
+    # ---- 4) Stage C (quota-limited market data) for A+B survivors ----
     budget = max(S.price_budget - len(refresh_tickers), 0)
     for (r, a, b, cf) in pass1[:budget]:
         rows, vend, prov = universe.resolve_prices(r["ticker"])
         cc = universe.stage_c(rows, b[3]["shares"], False)
-        res = universe.assemble(r["cik"], date.today(), a, b, cc)
+        res = universe.assemble(r["cik"], today, a, b, cc)
         universe.persist(S.neon_dsn, res)
         if res.qualified:
             store.set_active(S.neon_dsn, r["cik"], True)
@@ -72,7 +109,13 @@ def main():
         if n_active >= S.universe_size:
             break
 
-    asof = str(date.today())
+    # ---- 5) refresh facts for active companies with new 10-K/10-Q ----
+    for r in active:
+        if r["cik"] in new_filing_ciks:
+            store.insert_facts(S.neon_dsn, facts_rows(r["cik"], sec.companyfacts(r["cik"])))
+
+    # ---- 6) macro vintages ----
+    asof = today.isoformat()
     macro_rows = []
     for sid in SERIES:
         for o in observations(sid, asof):
@@ -90,7 +133,9 @@ def main():
                     """INSERT INTO macro(series,asof,obs_date,val)
                        VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""", macro_rows)
             c.commit()
+
     print(store.counts(S.neon_dsn))
+    print(universe.coverage_report(S.neon_dsn, today))
 
 if __name__ == "__main__":
     main()
