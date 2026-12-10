@@ -8,9 +8,7 @@ def init_schema(dsn, path="sql/schema.sql"):
     with open(path) as f:
         sql = f.read()
     with conn(dsn) as c:
-        for stmt in sql.split(";"):
-            if stmt.strip():
-                c.execute(stmt)
+        c.execute(sql)
         c.commit()
 
 def upsert_company(dsn, cik, ticker, name, sic, exchange, active=False):
@@ -36,7 +34,10 @@ def insert_facts(dsn, rows):
                                accession,filed,source_url,kind,confidence)
                                VALUES(%(cik)s,%(tag)s,%(val)s,%(unit)s,%(period_end)s,%(fy)s,
                                %(fp)s,%(form)s,%(accession)s,%(filed)s,%(source_url)s,
-                               %(kind)s,%(confidence)s) ON CONFLICT DO NOTHING""", rows)
+                               %(kind)s,%(confidence)s)
+                               ON CONFLICT (cik, tag, period_end, fp, accession) DO UPDATE
+                               SET val=EXCLUDED.val, filed=EXCLUDED.filed,
+                                   kind=EXCLUDED.kind, confidence=EXCLUDED.confidence""", rows)
         c.commit()
     return len(rows)
 
