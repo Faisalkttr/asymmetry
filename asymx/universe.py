@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, asdict
 from asymx import store, quarterly
 from asymx.ingest.prices import twelvedata_eod, tiingo_eod
 
-POLICY = "universe-v1.1"
+POLICY = "universe-v1.2"
 SHELL_SIC = {"6770"}
 FUND_SIC = {"6726", "6798", "6732", "6722"}
 REIT_SIC = {"6738"}
@@ -15,8 +15,12 @@ PREF_RE = re.compile(r"[-.](P|PR|PRA|PRB|PRC|WT|WS|U|RT|UN)$")
 ENTRY = dict(price=2.25, cap_lo=110e6, cap_hi=19e9)
 RETAIN = dict(price=1.75, cap_lo=90e6, cap_hi=22e9)
 
-# Provider messages that mean "stop trying", not "try another symbol format".
 _QUOTA_HINTS = ("quota", "limit", "credits", "exceeded", "too many", "plan", "run out")
+NON_COMMON_HINTS = ("etf", "etn", "fund", "preferred", "warrant", "unit",
+                    "depositary", "note", "trust")
+A_STAGES = {"security_type", "sic", "entity", "filings"}
+B_STAGES = {"fundamentals"}
+MAX_BAR_AGE_DAYS = 7
 
 
 @dataclass
@@ -43,9 +47,8 @@ def _pd(s):
 
 
 def _filings(sub):
-    """REAL SEC shape: filings.recent.form = ['10-K','8-K',...] (SINGULAR 'form'),
-    parallel to filings.recent.filingDate. Also accepts 'forms' and list-of-dicts
-    (test fixtures). Returns [(form, date), ...] newest-first."""
+    """REAL SEC shape: filings.recent.form (SINGULAR) parallel to filingDate.
+    Also accepts 'forms' and list-of-dicts (fixtures). Newest-first."""
     recent = sub.get("filings", {}).get("recent", {})
     forms = recent.get("form") or recent.get("forms") or []
     if forms and isinstance(forms[0], dict):
@@ -54,7 +57,7 @@ def _filings(sub):
     return [(f, dates[i] if i < len(dates) else "") for i, f in enumerate(forms)]
 
 
-# ---- Stage A: cheap metadata (SEC submissions, no price credits) ----
+# ---- Stage A ----
 def stage_a(sub, ticker, sic, name, today):
     fl, warn, fatal = [], [], None
     filings = _filings(sub)
@@ -89,7 +92,6 @@ def stage_a(sub, ticker, sic, name, today):
     if sub.get("entityType") != "operating":
         fatal = fatal or ("INELIGIBLE", "NOT_OPERATING", "entity")
 
-    # First annual filing in SEC order (newest-first) = latest 10-K.
     latest_annual = next((d for f, d in filings if f in ANNUAL_FORMS and d), None)
     age = (today - _pd(latest_annual)).days if latest_annual else 9999
     recent_nt = any(f.startswith("NT 10") and d and (today - _pd(d)).days <= 365
@@ -104,7 +106,6 @@ def stage_a(sub, ticker, sic, name, today):
     fl.append(_f("filing_timeliness", filing_status == "timely", filing_status,
                  latest_10k_age_days=age))
 
-    # Count EVERY offering filing in 12 months (not one per form type).
     off12 = sum(1 for f, d in filings
                 if f in OFFERING_FORMS and d and (today - _pd(d)).days <= 365)
     atm = any(f == "424B5" and d and (today - _pd(d)).days <= 365 for f, d in filings)
@@ -114,7 +115,7 @@ def stage_a(sub, ticker, sic, name, today):
     return fl, warn, fatal
 
 
-# ---- Stage B: cached SEC fundamentals (companyfacts, no price credits) ----
+# ---- Stage B ----
 def stage_b(cf, today):
     fl, warn, fatal = [], [], None
     series = quarterly.quarterly_series(cf)
@@ -156,38 +157,93 @@ def shares_resolution(cf, today):
     return out
 
 
-# ---- Stage C: quota-limited market data ----
+# ---- Stage C ----
 SYMBOL_CANDIDATES = lambda t: [t, t.replace(".", "-"), t.replace("-", ".")]
 
 
+def _normalize_tiingo(rows):
+    """Tiingo returns 'date' ascending; Twelve Data returns 'datetime' descending.
+    Normalize to the Twelve Data shape using RAW close/volume so adjustment bases
+    are never silently mixed."""
+    out = []
+    for x in rows or []:
+        try:
+            out.append({"datetime": str(x.get("date", ""))[:10],
+                        "close": x.get("close"),
+                        "volume": x.get("volume", 0)})
+        except Exception:
+            continue
+    out = [r for r in out if r["datetime"] and r["close"] is not None]
+    out.sort(key=lambda r: r["datetime"], reverse=True)
+    return out
+
+
 def resolve_prices(ticker):
-    """Try symbol formats, but STOP immediately if the provider reports quota/rate limit.
-    Retrying other formats against an exhausted quota burns credits and wall-clock time
-    for nothing — that is what produced 264 PRICE_DATA_UNAVAILABLE in one run."""
+    """Returns (rows, vendor_symbol, provider, meta).
+    Stops immediately on quota/rate-limit messages — retrying other symbol formats
+    against an exhausted quota burns credits for nothing."""
     from asymx.ingest.prices import twelvedata_call
     for cand in SYMBOL_CANDIDATES(ticker):
-        rows, msg = twelvedata_call(cand)
+        rows, msg, meta = twelvedata_call(cand)
         if rows:
-            return rows, cand, "twelvedata"
+            m = dict(meta or {})
+            m["_provider"] = "twelvedata"; m["_vendor_symbol"] = cand
+            m.setdefault("adjustment_status", "unadjusted")
+            return rows, cand, "twelvedata", m
         if any(h in (msg or "").lower() for h in _QUOTA_HINTS):
             break
     for cand in SYMBOL_CANDIDATES(ticker):
         try:
-            rows = tiingo_eod(cand, (date.today() - timedelta(days=400)).isoformat())
-            if rows:
-                return rows, cand, "tiingo"
+            raw = tiingo_eod(cand, (date.today() - timedelta(days=400)).isoformat())
         except Exception:
             continue
-    return None, None, None
+        rows = _normalize_tiingo(raw)
+        if rows:
+            return rows, cand, "tiingo", {"_provider": "tiingo", "_vendor_symbol": cand,
+                                         "adjustment_status": "unadjusted"}
+    return None, None, None, {}
 
 
-def stage_c(rows, shares, active):
+def stage_c(rows, shares, active, meta=None, expected_exchange=None):
     fl, warn, fatal = [], [], None
+    meta = meta or {}
     if not rows:
         return fl, warn, ("INDETERMINATE", "PRICE_DATA_UNAVAILABLE", "market_data"), {}
+
+    cur = (meta.get("currency") or "").upper()
+    itype = meta.get("type") or ""
+    vex = meta.get("exchange") or ""
+    provider = meta.get("_provider") or "unknown"
+    fl.append(_f("vendor_instrument", True,
+                 {"provider": provider, "vendor_symbol": meta.get("_vendor_symbol"),
+                  "currency": cur or None, "type": itype or None, "exchange": vex or None,
+                  "adjustment_status": meta.get("adjustment_status", "unknown")}))
+    if provider == "tiingo":
+        warn.append("FALLBACK_PROVIDER_UNCROSSCHECKED")
+    if cur and cur != "USD":
+        fatal = ("QUARANTINED", "NON_USD_CURRENCY", "market_data")
+    if itype and any(h in itype.lower() for h in NON_COMMON_HINTS):
+        fatal = fatal or ("INELIGIBLE", "VENDOR_SECURITY_TYPE_MISMATCH", "market_data")
+    if expected_exchange and vex and vex.upper() != str(expected_exchange).upper():
+        warn.append("EXCHANGE_MISMATCH")
+
+    latest = str(rows[0].get("datetime", ""))[:10]
+    if latest:
+        try:
+            bar_age = (date.today() - _pd(latest)).days
+            fl.append(_f("price_freshness", bar_age <= MAX_BAR_AGE_DAYS, latest,
+                         age_days=bar_age))
+            if bar_age > MAX_BAR_AGE_DAYS:
+                fatal = fatal or ("INDETERMINATE", "STALE_PRICE", "market_data")
+        except Exception:
+            pass
+
+    if fatal:
+        return fl, warn, fatal, {}
+
     win = rows[:60]
     dv = [float(r["close"]) * float(r["volume"]) for r in win
-          if float(r.get("volume", 0)) > 0 and float(r["close"]) > 0]
+          if float(r.get("volume", 0) or 0) > 0 and float(r["close"]) > 0]
     valid = len(dv)
     if valid < 40:
         return fl, warn, ("INDETERMINATE", "INSUFFICIENT_PRICE_HISTORY", "market_data"), {}
@@ -216,8 +272,11 @@ def stage_c(rows, shares, active):
 
 
 def assemble(cik, today, a, b, c):
+    """EARLIEST stage wins. A permanent Stage A/B ineligibility must never be masked
+    by a transient Stage C price failure — that mislabelled ineligible companies as
+    retryable and made eligible-only coverage uncomputable."""
     fl = a[0] + b[0] + c[0]; warn = a[1] + b[1] + c[1]
-    fatal = c[2] or b[2] or a[2]
+    fatal = a[2] or b[2] or c[2]
     status = "QUALIFIED" if fatal is None else fatal[0]
     dq = max(0.0, 1.0 - 0.05 * len(warn)
              - (0.1 if any(x.get("share_confidence") == "low" for x in fl) else 0.0))
@@ -239,13 +298,55 @@ def persist(dsn, res):
         c.commit()
 
 
+def summarize_decisions(rows):
+    """Pure function. rows = iterable of (status, stage, reason_code, n).
+    Separates overall determinacy from Stage C resolution — the metric that matters."""
+    total = sum(n for _, _, _, n in rows)
+    by_status, exited_a, exited_b = {}, 0, 0
+    no_data = partial = qualified = retention = short_history = 0
+    for status, stage, reason, n in rows:
+        by_status[status] = by_status.get(status, 0) + n
+        if stage == "retention":
+            retention += n
+            continue
+        if status == "QUALIFIED":
+            qualified += n
+        if stage in A_STAGES:
+            exited_a += n
+        elif stage in B_STAGES:
+            exited_b += n
+        if reason == "PRICE_DATA_UNAVAILABLE":
+            no_data += n
+        elif reason == "INSUFFICIENT_PRICE_HISTORY":
+            partial += n
+        if reason == "INSUFFICIENT_QUARTER_HISTORY":
+            short_history += n
+    funnel_total = total - retention
+    entered_c = funnel_total - exited_a - exited_b
+    resolved = entered_c - no_data
+    evaluable = resolved - partial
+    indet = by_status.get("INDETERMINATE", 0)
+    return {
+        "total_logged": total,
+        "by_status": by_status,
+        "funnel": {"entered_a": funnel_total, "exited_a": exited_a, "exited_b": exited_b,
+                   "entered_c": entered_c, "qualified": qualified,
+                   "retention_demotions": retention},
+        "stage_c": {"no_data": no_data, "partial_history": partial,
+                    "symbols_resolved": resolved, "fully_evaluable": evaluable,
+                    "resolution_rate": round(resolved / entered_c, 3) if entered_c else None,
+                    "evaluable_rate": round(evaluable / entered_c, 3) if entered_c else None},
+        "overall_determinacy": round((total - indet) / total, 3) if total else None,
+        "indeterminate_pct": round(100 * indet / total, 1) if total else None,
+        "short_history_new_listings": short_history,
+    }
+
+
 def coverage_report(dsn, as_of):
     with store.conn(dsn) as c:
-        rows = c.execute("""SELECT status, COUNT(*) n FROM qualification_log
-                            WHERE as_of=%s GROUP BY status""", (as_of,)).fetchall()
-    d = {r["status"]: r["n"] for r in rows}
-    tot = sum(d.values()) or 1
-    indet = d.get("INDETERMINATE", 0)
-    return dict(total=tot, by_status=d,
-                price_coverage=round(1 - indet / tot, 3),
-                indeterminate_pct=round(100 * indet / tot, 1))
+        rows = c.execute("""SELECT status, COALESCE(stage,'') stage,
+                                   COALESCE(reason_code,'') reason_code, COUNT(*) n
+                            FROM qualification_log WHERE as_of=%s
+                            GROUP BY status, stage, reason_code""", (as_of,)).fetchall()
+    return summarize_decisions([(r["status"], r["stage"], r["reason_code"], r["n"])
+                                for r in rows])
