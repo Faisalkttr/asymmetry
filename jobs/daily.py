@@ -7,6 +7,9 @@ from asymx.ingest.sec import SEC, facts_rows
 from asymx.ingest.prices import twelvedata_eod
 from asymx.ingest.fred import SERIES, fetch_vintage
 
+EMPTY_B = ([], [], None, {})
+EMPTY_C = ([], [], None, {})
+
 def _median(xs):
     xs = sorted(xs); n = len(xs)
     return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
@@ -15,7 +18,7 @@ def main():
     today = date.today()
     sec = SEC(S.sec_ua)
 
-    # ---- 1) SEC daily index (walk back to latest published) -> filings ----
+    # ---- 1) SEC daily index ----
     idx_rows = []
     for back in range(0, 6):
         d = today - timedelta(days=back)
@@ -29,8 +32,9 @@ def main():
 
     with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
-        active = c.execute("SELECT cik,ticker FROM companies WHERE active ORDER BY ticker").fetchall()
-        cands = c.execute("SELECT cik,ticker,name,sic FROM companies WHERE NOT active ORDER BY ticker").fetchall()
+        active = c.execute("SELECT cik,ticker,exchange FROM companies WHERE active ORDER BY ticker").fetchall()
+        cands = c.execute("""SELECT cik,ticker,name,sic,exchange FROM companies
+                             WHERE NOT active ORDER BY ticker""").fetchall()
 
     mine = [r for r in idx_rows if r["cik"] in known]
     if mine:
@@ -46,7 +50,7 @@ def main():
     if not idx_rows:
         print("no recent SEC index found (will retry next run)")
 
-    # ---- 2) refresh slice of active universe: store prices + retention hysteresis ----
+    # ---- 2) active-universe maintenance ----
     refresh = active[today.toordinal() % 2::2]
     refresh_tickers = [r["ticker"] for r in refresh]
     if refresh_tickers:
@@ -59,7 +63,7 @@ def main():
             for row in (px.get(r["ticker"]) or [])[:60]:
                 try:
                     prow.append((r["cik"], row["datetime"][:10],
-                                 float(row["close"]), float(row.get("volume", 0))))
+                                 float(row["close"]), float(row.get("volume", 0) or 0)))
                 except Exception:
                     continue
         if prow:
@@ -82,8 +86,7 @@ def main():
                     cik=r["cik"], as_of=today.isoformat(), status="INELIGIBLE",
                     reason_code="FELL_BELOW_RETENTION_FLOOR", stage="retention"))
 
-    # ---- 3) Stage A + B over candidates (SEC only; no price credits spent) ----
-    n_active = len(active)
+    # ---- 3) Stages A and B — SEC only. BOTH short-circuit before any price credit. ----
     pass1 = []
     for r in cands[:600]:
         try:
@@ -92,21 +95,26 @@ def main():
             a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
             if a[2]:
                 universe.persist(S.neon_dsn, universe.assemble(
-                    r["cik"], today, a, ([], [], None, {}), ([], [], None, {})))
+                    r["cik"], today, a, EMPTY_B, EMPTY_C))
                 continue
             cf = sec.companyfacts(r["cik"])
             b = universe.stage_b(cf, today)
+            if b[2]:
+                universe.persist(S.neon_dsn, universe.assemble(
+                    r["cik"], today, a, b, EMPTY_C))
+                continue
             pass1.append((r, a, b, cf))
         except Exception as e:
             print(f"stage A/B skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
             continue
 
-    # ---- 4) Stage C (quota-limited market data) for A+B survivors ----
+    # ---- 4) Stage C — only A+B-eligible candidates reach the price feed ----
+    n_active = len(active)
     budget = max(S.price_budget - len(refresh_tickers), 0)
     for (r, a, b, cf) in pass1[:budget]:
         try:
-            rows, vend, prov = universe.resolve_prices(r["ticker"])
-            cc = universe.stage_c(rows, b[3]["shares"], False)
+            rows, vend, prov, meta = universe.resolve_prices(r["ticker"])
+            cc = universe.stage_c(rows, b[3]["shares"], False, meta, r["exchange"])
             res = universe.assemble(r["cik"], today, a, b, cc)
             universe.persist(S.neon_dsn, res)
             if res.qualified:
@@ -125,7 +133,7 @@ def main():
         if n_active >= S.universe_size:
             break
 
-    # ---- 5) refresh facts for active companies with new 10-K/10-Q ----
+    # ---- 5) facts refresh for active companies with new periodic filings ----
     fact_rows = []
     for r in active:
         if r["cik"] in new_filing_ciks:
@@ -136,11 +144,11 @@ def main():
     if fact_rows:
         store.insert_facts(S.neon_dsn, fact_rows)
 
-    # ---- 6) DIAGNOSTICS FIRST — always printed, even if macro fails ----
+    # ---- 6) diagnostics first — always printed ----
     print(store.counts(S.neon_dsn))
     print(universe.coverage_report(S.neon_dsn, today))
 
-    # ---- 7) macro vintages — BEST EFFORT, can never fail the run ----
+    # ---- 7) macro — best effort, can never fail the run ----
     macro_rows, notes = [], []
     for sid in SERIES:
         try:
