@@ -1,8 +1,13 @@
 name: daily
+
 on:
   workflow_dispatch:
   schedule:
+    # Backup trigger only. Primary is cron-job.org -> workflow_dispatch.
+    # 03:30 UTC Tue-Sat = 06:30 Qatar, after US close and after the midnight-UTC
+    # Twelve Data quota reset.
     - cron: "30 3 * * 2-6"
+
 jobs:
   daily:
     runs-on: ubuntu-latest
@@ -19,6 +24,8 @@ jobs:
           SEC_UA: ${{ secrets.SEC_UA }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          TIINGO_TOKEN: ${{ secrets.TIINGO_TOKEN }}
+          PRICE_BUDGET: ${{ vars.PRICE_BUDGET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
