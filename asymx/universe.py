@@ -15,10 +15,14 @@ PREF_RE = re.compile(r"[-.](P|PR|PRA|PRB|PRC|WT|WS|U|RT|UN)$")
 ENTRY = dict(price=2.25, cap_lo=110e6, cap_hi=19e9)
 RETAIN = dict(price=1.75, cap_lo=90e6, cap_hi=22e9)
 
+# Provider messages that mean "stop trying", not "try another symbol format".
+_QUOTA_HINTS = ("quota", "limit", "credits", "exceeded", "too many", "plan", "run out")
+
+
 @dataclass
 class QualificationResult:
     cik: str; as_of: str; policy_version: str = POLICY
-    status: str = "INDETERMINATE"
+    status: str = "INDETERMINATE"   # QUALIFIED|INELIGIBLE|INDETERMINATE|QUARANTINED|PENDING_RETRY
     qualified: bool = False
     reason_code: str = ""
     stage: str = ""
@@ -29,15 +33,18 @@ class QualificationResult:
     def record(self):
         return asdict(self)
 
+
 def _f(name, passed, value=None, **kw):
     return dict(name=name, passed=bool(passed), value=value, **kw)
+
 
 def _pd(s):
     y, m, d = map(int, str(s)[:10].split("-")); return date(y, m, d)
 
+
 def _filings(sub):
     """REAL SEC shape: filings.recent.form = ['10-K','8-K',...] (SINGULAR 'form'),
-    parallel to filings.recent.filingDate. Also accept 'forms' and list-of-dicts
+    parallel to filings.recent.filingDate. Also accepts 'forms' and list-of-dicts
     (test fixtures). Returns [(form, date), ...] newest-first."""
     recent = sub.get("filings", {}).get("recent", {})
     forms = recent.get("form") or recent.get("forms") or []
@@ -46,7 +53,8 @@ def _filings(sub):
     dates = recent.get("filingDate") or recent.get("filingDates") or []
     return [(f, dates[i] if i < len(dates) else "") for i, f in enumerate(forms)]
 
-# ---- Stage A ----
+
+# ---- Stage A: cheap metadata (SEC submissions, no price credits) ----
 def stage_a(sub, ticker, sic, name, today):
     fl, warn, fatal = [], [], None
     filings = _filings(sub)
@@ -81,6 +89,7 @@ def stage_a(sub, ticker, sic, name, today):
     if sub.get("entityType") != "operating":
         fatal = fatal or ("INELIGIBLE", "NOT_OPERATING", "entity")
 
+    # First annual filing in SEC order (newest-first) = latest 10-K.
     latest_annual = next((d for f, d in filings if f in ANNUAL_FORMS and d), None)
     age = (today - _pd(latest_annual)).days if latest_annual else 9999
     recent_nt = any(f.startswith("NT 10") and d and (today - _pd(d)).days <= 365
@@ -95,6 +104,7 @@ def stage_a(sub, ticker, sic, name, today):
     fl.append(_f("filing_timeliness", filing_status == "timely", filing_status,
                  latest_10k_age_days=age))
 
+    # Count EVERY offering filing in 12 months (not one per form type).
     off12 = sum(1 for f, d in filings
                 if f in OFFERING_FORMS and d and (today - _pd(d)).days <= 365)
     atm = any(f == "424B5" and d and (today - _pd(d)).days <= 365 for f, d in filings)
@@ -103,7 +113,8 @@ def stage_a(sub, ticker, sic, name, today):
 
     return fl, warn, fatal
 
-# ---- Stage B ----
+
+# ---- Stage B: cached SEC fundamentals (companyfacts, no price credits) ----
 def stage_b(cf, today):
     fl, warn, fatal = [], [], None
     series = quarterly.quarterly_series(cf)
@@ -126,6 +137,7 @@ def stage_b(cf, today):
     if sh["class_coverage"] == "dimensioned_present": warn.append("MULTIPLE_SHARE_CLASSES")
     return fl, warn, fatal, dict(series=series, seg=seg, start=start, status=status, shares=sh)
 
+
 def shares_resolution(cf, today):
     out = dict(value=None, as_of=None, concept=None, confidence="none", class_coverage="single")
     for ns, tag, concept in (("dei", "EntityCommonStockSharesOutstanding", "cover_page"),
@@ -143,20 +155,31 @@ def shares_resolution(cf, today):
             return out
     return out
 
-# ---- Stage C ----
+
+# ---- Stage C: quota-limited market data ----
 SYMBOL_CANDIDATES = lambda t: [t, t.replace(".", "-"), t.replace("-", ".")]
 
+
 def resolve_prices(ticker):
+    """Try symbol formats, but STOP immediately if the provider reports quota/rate limit.
+    Retrying other formats against an exhausted quota burns credits and wall-clock time
+    for nothing — that is what produced 264 PRICE_DATA_UNAVAILABLE in one run."""
+    from asymx.ingest.prices import twelvedata_call
     for cand in SYMBOL_CANDIDATES(ticker):
-        rows = twelvedata_eod([cand]).get(cand)
-        if rows: return rows, cand, "twelvedata"
+        rows, msg = twelvedata_call(cand)
+        if rows:
+            return rows, cand, "twelvedata"
+        if any(h in (msg or "").lower() for h in _QUOTA_HINTS):
+            break
     for cand in SYMBOL_CANDIDATES(ticker):
         try:
             rows = tiingo_eod(cand, (date.today() - timedelta(days=400)).isoformat())
-            if rows: return rows, cand, "tiingo"
+            if rows:
+                return rows, cand, "tiingo"
         except Exception:
             continue
     return None, None, None
+
 
 def stage_c(rows, shares, active):
     fl, warn, fatal = [], [], None
@@ -191,6 +214,7 @@ def stage_c(rows, shares, active):
         fatal = fatal or ("INELIGIBLE", "MARKET_CAP_OUT_OF_RANGE", "market_data")
     return fl, warn, fatal, dict(median_dv=med, price=pmed, cap=cap)
 
+
 def assemble(cik, today, a, b, c):
     fl = a[0] + b[0] + c[0]; warn = a[1] + b[1] + c[1]
     fatal = c[2] or b[2] or a[2]
@@ -202,6 +226,7 @@ def assemble(cik, today, a, b, c):
         stage=fatal[2] if fatal else "", retryable=(status == "INDETERMINATE"),
         filters=fl, warnings=warn, data_quality_score=round(dq, 2))
 
+
 def persist(dsn, res):
     r = res.record()
     with store.conn(dsn) as c:
@@ -212,6 +237,7 @@ def persist(dsn, res):
                    r["stage"], r["retryable"], json.dumps(r["filters"]),
                    json.dumps(r["warnings"]), r["data_quality_score"]))
         c.commit()
+
 
 def coverage_report(dsn, as_of):
     with store.conn(dsn) as c:
