@@ -5,7 +5,7 @@ from asymx.config import S
 from asymx import store, universe
 from asymx.ingest.sec import SEC, facts_rows
 from asymx.ingest.prices import twelvedata_eod
-from asymx.ingest.fred import SERIES, observations
+from asymx.ingest.fred import SERIES, fetch_vintage
 
 def _median(xs):
     xs = sorted(xs); n = len(xs)
@@ -46,16 +46,22 @@ def main():
     if not idx_rows:
         print("no recent SEC index found (will retry next run)")
 
-    # ---- 2) refresh slice of active universe: store EOD prices + retention hysteresis ----
+    # ---- 2) refresh slice of active universe: store prices + retention hysteresis ----
     refresh = active[today.toordinal() % 2::2]
     refresh_tickers = [r["ticker"] for r in refresh]
     if refresh_tickers:
-        px = twelvedata_eod(refresh_tickers)
+        try:
+            px = twelvedata_eod(refresh_tickers)
+        except Exception as e:
+            print("price refresh skipped:", type(e).__name__, str(e)[:120]); px = {}
         prow = []
         for r in refresh:
             for row in (px.get(r["ticker"]) or [])[:60]:
-                prow.append((r["cik"], row["datetime"][:10],
-                             float(row["close"]), float(row.get("volume", 0))))
+                try:
+                    prow.append((r["cik"], row["datetime"][:10],
+                                 float(row["close"]), float(row.get("volume", 0))))
+                except Exception:
+                    continue
         if prow:
             with store.conn(S.neon_dsn) as c:
                 with c.cursor() as cur:
@@ -80,33 +86,42 @@ def main():
     n_active = len(active)
     pass1 = []
     for r in cands[:600]:
-        sub = sec.submissions(r["cik"])
-        sic = sub.get("sic") or r["sic"]
-        a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
-        if a[2]:
-            universe.persist(S.neon_dsn, universe.assemble(
-                r["cik"], today, a, ([], [], None, {}), ([], [], None, {})))
+        try:
+            sub = sec.submissions(r["cik"])
+            sic = sub.get("sic") or r["sic"]
+            a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
+            if a[2]:
+                universe.persist(S.neon_dsn, universe.assemble(
+                    r["cik"], today, a, ([], [], None, {}), ([], [], None, {})))
+                continue
+            cf = sec.companyfacts(r["cik"])
+            b = universe.stage_b(cf, today)
+            pass1.append((r, a, b, cf))
+        except Exception as e:
+            print(f"stage A/B skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
             continue
-        cf = sec.companyfacts(r["cik"])
-        b = universe.stage_b(cf, today)
-        pass1.append((r, a, b, cf))
 
     # ---- 4) Stage C (quota-limited market data) for A+B survivors ----
     budget = max(S.price_budget - len(refresh_tickers), 0)
     for (r, a, b, cf) in pass1[:budget]:
-        rows, vend, prov = universe.resolve_prices(r["ticker"])
-        cc = universe.stage_c(rows, b[3]["shares"], False)
-        res = universe.assemble(r["cik"], today, a, b, cc)
-        universe.persist(S.neon_dsn, res)
-        if res.qualified:
-            store.set_active(S.neon_dsn, r["cik"], True)
-            store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
-            with store.conn(S.neon_dsn) as c:
-                c.execute("""UPDATE companies SET reporting_continuity=%s,
-                             operating_start_q=%s, security_class=%s WHERE cik=%s""",
-                          (b[3]["status"], str(b[3]["start"]), a[0][1].get("value"), r["cik"]))
-                c.commit()
-            n_active += 1
+        try:
+            rows, vend, prov = universe.resolve_prices(r["ticker"])
+            cc = universe.stage_c(rows, b[3]["shares"], False)
+            res = universe.assemble(r["cik"], today, a, b, cc)
+            universe.persist(S.neon_dsn, res)
+            if res.qualified:
+                store.set_active(S.neon_dsn, r["cik"], True)
+                store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
+                with store.conn(S.neon_dsn) as c:
+                    c.execute("""UPDATE companies SET reporting_continuity=%s,
+                                 operating_start_q=%s, security_class=%s WHERE cik=%s""",
+                              (b[3]["status"], str(b[3]["start"]),
+                               a[0][1].get("value"), r["cik"]))
+                    c.commit()
+                n_active += 1
+        except Exception as e:
+            print(f"stage C skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
+            continue
         if n_active >= S.universe_size:
             break
 
@@ -114,32 +129,47 @@ def main():
     fact_rows = []
     for r in active:
         if r["cik"] in new_filing_ciks:
-            fact_rows += facts_rows(r["cik"], sec.companyfacts(r["cik"]))
+            try:
+                fact_rows += facts_rows(r["cik"], sec.companyfacts(r["cik"]))
+            except Exception as e:
+                print(f"facts refresh skipped {r['ticker']}: {type(e).__name__}")
     if fact_rows:
         store.insert_facts(S.neon_dsn, fact_rows)
 
-    # ---- 6) macro vintages ----
-    asof = today.isoformat()
-    macro_rows = []
+    # ---- 6) DIAGNOSTICS FIRST — always printed, even if macro fails ----
+    print(store.counts(S.neon_dsn))
+    print(universe.coverage_report(S.neon_dsn, today))
+
+    # ---- 7) macro vintages — BEST EFFORT, can never fail the run ----
+    macro_rows, notes = [], []
     for sid in SERIES:
-        for o in observations(sid, asof):
+        try:
+            rows, vintage, note = fetch_vintage(sid, today.isoformat())
+        except Exception as e:
+            notes.append(f"{sid}: {type(e).__name__}"); continue
+        if note:
+            notes.append(f"{sid}: {note}")
+        if not rows or not vintage:
+            continue
+        for o in rows:
             v = o.get("value")
             if v in (None, "", "."):
                 continue
             try:
-                macro_rows.append((sid, asof, o["date"], float(v)))
+                macro_rows.append((sid, vintage, o["date"], float(v)))
             except Exception:
                 continue
     if macro_rows:
-        with store.conn(S.neon_dsn) as c:
-            with c.cursor() as cur:
-                cur.executemany(
-                    """INSERT INTO macro(series,asof,obs_date,val)
-                       VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""", macro_rows)
-            c.commit()
-
-    print(store.counts(S.neon_dsn))
-    print(universe.coverage_report(S.neon_dsn, today))
+        try:
+            with store.conn(S.neon_dsn) as c:
+                with c.cursor() as cur:
+                    cur.executemany(
+                        """INSERT INTO macro(series,asof,obs_date,val)
+                           VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""", macro_rows)
+                c.commit()
+        except Exception as e:
+            print("macro store skipped:", type(e).__name__, str(e)[:120])
+    print(f"macro: {len(macro_rows)} rows | " + ("; ".join(notes[:6]) if notes else "clean"))
 
 if __name__ == "__main__":
     main()
