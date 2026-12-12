@@ -1,8 +1,6 @@
-# app/streamlit_app.py — ASYM-X · COMMAND DECK (fast + security-hardened)
-# Speed: single boot connection, no separate online probe, non-blocking fonts,
-#        lazy page queries, 300s cache.
-# Security: all user/DB text escaped via _esc(); no DDL in app; dispatch gated.
-# Secrets: NEON_DSN, GH_REPO, GH_PAT (fine-grained, Actions read+write, this repo only).
+# app/streamlit_app.py — ASYM-X · COMMAND DECK
+# Adds: CSV download on every table, coverage-funnel panel, four-signal freshness,
+#       SEC index probe log. No DDL. All dynamic text escaped.
 
 import html as _html
 import json
@@ -10,21 +8,22 @@ import time as _time
 import datetime as dt
 import streamlit as st
 import pandas as pd
-import requests
 
 st.set_page_config(page_title="ASYM-X · Command Deck", page_icon="◮",
                    layout="wide", initial_sidebar_state="collapsed")
 
+
 def _esc(s):
     return _html.escape("" if s is None else str(s), quote=True)
 
-# Non-blocking fonts (display=swap paints text immediately in fallback).
+
 st.markdown(
     '<link rel="preconnect" href="https://fonts.googleapis.com">'
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
     '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?'
-    'family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600'
-    '&display=swap">', unsafe_allow_html=True)
+    'family=Space+Grotesk:wght@400;500;600;700&'
+    'family=IBM+Plex+Mono:wght@400;500;600&display=swap">',
+    unsafe_allow_html=True)
 
 CSS = """
 :root{
@@ -34,7 +33,7 @@ CSS = """
   --info:#38c7ff; --opt:#ff4fd8; --gold:#e8c15a; --peri:#7aa2ff;
 }
 html,body,.stApp{background:var(--ink);color:var(--text);
-  font-family:'Space Grotesk',system-ui,sans-serif;}
+  font-family:'Space Grotesk',system-ui,-apple-system,sans-serif;}
 .stApp{background:
   radial-gradient(1100px 520px at 88% -10%, rgba(25,195,125,.16), transparent 60%),
   radial-gradient(900px 480px at -12% 8%, rgba(56,199,255,.13), transparent 60%),
@@ -48,12 +47,12 @@ header[data-testid="stHeader"]{background:transparent;}
 *::-webkit-scrollbar-track{background:var(--ink2);border-radius:8px;}
 *::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--up2),var(--info));
   border-radius:8px;border:2px solid var(--ink2);}
+*::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,var(--up),var(--opt));}
 *{scrollbar-width:thin;scrollbar-color:var(--up2) var(--ink2);}
-
 .brand{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin:2px 0 4px;}
 .brand h1{font-size:clamp(26px,4vw,38px);font-weight:700;letter-spacing:-.5px;margin:0;}
 .brand h1 em{font-style:normal;color:var(--up);}
-.tagline{color:var(--muted);font-size:14px;max-width:760px;line-height:1.5;}
+.tagline{color:var(--muted);font-size:14px;max-width:780px;line-height:1.5;}
 .chip{display:inline-flex;align-items:center;gap:7px;padding:4px 12px;border-radius:999px;
   font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.12em;
   border:1px solid var(--line);background:var(--surface);color:var(--muted);}
@@ -62,7 +61,6 @@ header[data-testid="stHeader"]{background:transparent;}
   box-shadow:0 0 10px var(--up);animation:pulse 1.6s infinite;}
 .chip.snap{border-color:rgba(255,176,32,.5);color:var(--warn);}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-
 div[role="radiogroup"]{display:flex;gap:8px;overflow-x:auto;padding:6px 2px 10px;}
 div[role="radiogroup"] label{flex:0 0 auto;padding:8px 18px;border-radius:999px;
   border:1px solid var(--line);background:var(--surface);cursor:pointer;
@@ -72,18 +70,18 @@ div[role="radiogroup"] label:has(input:checked){background:linear-gradient(120de
   rgba(25,195,125,.22),rgba(56,199,255,.18));border-color:var(--up);color:var(--text);
   box-shadow:0 0 18px rgba(84,242,138,.18);}
 div[role="radiogroup"] label p{font-size:14px;}
-
-.stButton>button{background:linear-gradient(140deg,var(--surface2),var(--surface));
+.stButton>button,.stDownloadButton>button{
+  background:linear-gradient(140deg,var(--surface2),var(--surface));
   border:1px solid var(--line);color:var(--text);border-radius:12px;font-weight:600;
-  font-family:'Space Grotesk';padding:8px 18px;transition:all .18s;}
-.stButton>button:hover{border-color:var(--up);box-shadow:0 0 16px rgba(84,242,138,.22);
-  transform:translateY(-1px);}
-.stButton>button:disabled{opacity:.45;cursor:not-allowed;}
+  font-family:'Space Grotesk',system-ui;padding:8px 18px;transition:all .18s;}
+.stButton>button:hover,.stDownloadButton>button:hover{border-color:var(--up);
+  box-shadow:0 0 16px rgba(84,242,138,.22);transform:translateY(-1px);}
+.stButton>button:disabled,.stDownloadButton>button:disabled{opacity:.45;cursor:not-allowed;}
+.stDownloadButton>button{border-color:rgba(56,199,255,.45);color:var(--info);}
 .stTextInput input,.stTextArea textarea,.stSelectbox div[data-baseweb="select"]>div,
 .stMultiSelect div[data-baseweb="select"]>div{background:var(--surface)!important;
   border:1px solid var(--line)!important;border-radius:12px!important;color:var(--text)!important;}
 .stSlider div[data-baseweb="slider"]>div>div{background:var(--up2)!important;}
-
 .metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px;}
 .card{background:linear-gradient(160deg,var(--surface),var(--surface2));
   border:1px solid var(--line);border-radius:18px;padding:20px;position:relative;overflow:hidden;}
@@ -96,7 +94,6 @@ div[role="radiogroup"] label p{font-size:14px;}
 .card .sub{font-size:12.5px;color:var(--muted);}
 .card.up{--acc:var(--up);} .card.info{--acc:var(--info);}
 .card.gold{--acc:var(--gold);} .card.opt{--acc:var(--opt);}
-
 .prog{height:12px;background:var(--surface2);border-radius:8px;overflow:hidden;
   border:1px solid var(--line);}
 .prog>i{display:block;height:100%;border-radius:8px;
@@ -104,12 +101,13 @@ div[role="radiogroup"] label p{font-size:14px;}
   box-shadow:0 0 14px rgba(84,242,138,.4);}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:20px;}
 .panel h3{margin:0 0 12px;font-size:17px;font-weight:600;}
-.bar-row{display:grid;grid-template-columns:120px 1fr 74px;gap:12px;align-items:center;
+.bar-row{display:grid;grid-template-columns:150px 1fr 74px;gap:12px;align-items:center;
   padding:7px 0;border-bottom:1px dashed var(--line);}
 .bar-row:last-child{border-bottom:none;}
-.bar-row .f{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--muted);}
+.bar-row .f{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .bar-row .v{font-family:'IBM Plex Mono',monospace;font-size:12px;text-align:right;color:var(--text);}
-.bar{height:10px;border-radius:6px;}
+.bar{height:10px;border-radius:6px;min-width:3px;}
 .phases{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;}
 .phase{flex:0 0 auto;min-width:158px;border:1px solid var(--line);border-radius:14px;
   padding:12px 14px;background:var(--surface);}
@@ -146,22 +144,46 @@ a{color:var(--info);}
 .jcard .meta{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--muted);}
 .jcard p{font-size:13.5px;color:var(--text);line-height:1.55;margin:8px 0 4px;
   white-space:pre-wrap;word-break:break-word;}
+.statline{display:flex;gap:10px;flex-wrap:wrap;margin:2px 0 14px;}
 @media(max-width:720px){
   [data-testid="column"]{width:100%!important;flex:1 1 100%!important;min-width:100%!important;}
-  .bar-row{grid-template-columns:88px 1fr 60px;}
+  .bar-row{grid-template-columns:104px 1fr 58px;}
 }
 """
 st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 
-# ─────────────────────────── data layer (READ/WRITE only, no DDL) ───────────────────────────
-SNAPSHOT = {"candidates": 6013, "universe": 0, "facts": 248423, "filings": 1476}
+SNAPSHOT = {"candidates": 6013, "universe": 128, "facts": 253882, "filings": 1476,
+            "latest": "2026-12-04"}
 SNAP_FORMS = [("4", 516), ("424B2", 279), ("8-K", 155), ("144", 149), ("6-K", 100),
               ("FWP", 40), ("SCHEDULE 13G/A", 22), ("3", 18), ("SCHEDULE 13D/A", 17),
               ("10-Q", 14)]
 REV_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax")
 HUES = ["#54f28a", "#38c7ff", "#ffb020", "#ff4fd8", "#e8c15a", "#ff4d4d", "#7aa2ff",
         "#4dd0e1", "#19c37d", "#94a1b6"]
+A_STAGES = {"security_type", "sic", "entity", "filings"}
+B_STAGES = {"fundamentals"}
 LAST_ERROR = ""
+
+CORE_SQL = """
+SELECT json_build_object(
+  'candidates', (SELECT COUNT(*) FROM companies),
+  'universe',   (SELECT COUNT(*) FROM companies WHERE active),
+  'facts',      (SELECT COUNT(*) FROM facts),
+  'filings',    (SELECT COUNT(*) FROM filings),
+  'latest',     (SELECT MAX(filed) FROM filings),
+  'forms',      (SELECT COALESCE(json_agg(t), '[]'::json) FROM (
+                   SELECT form, COUNT(*) AS n FROM filings
+                   GROUP BY form ORDER BY n DESC LIMIT 10) t)
+) AS payload
+"""
+QUALS_SQL = """
+SELECT COALESCE(json_agg(t), '[]'::json) FROM (
+  SELECT status, COALESCE(stage,'') AS stage, COALESCE(reason_code,'') AS reason_code,
+         COUNT(*) AS n
+  FROM qualification_log WHERE as_of = CURRENT_DATE
+  GROUP BY status, stage, reason_code ORDER BY n DESC LIMIT 20) t
+"""
+
 
 def dsn():
     try:
@@ -169,7 +191,42 @@ def dsn():
     except Exception:
         return ""
 
-def _run(sql, params=None, attempts=2, timeout=20):
+
+@st.cache_data(ttl=60, show_spinner=False)
+def boot():
+    import time
+    import psycopg
+    if not dsn():
+        return dict(SNAPSHOT), list(SNAP_FORMS), [], False
+    last = None
+    for attempt in range(3):
+        try:
+            with psycopg.connect(dsn(), connect_timeout=12) as c:
+                payload = c.execute(CORE_SQL).fetchone()[0]
+                try:
+                    quals = c.execute(QUALS_SQL).fetchone()[0]
+                except Exception:
+                    c.rollback(); quals = []
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if isinstance(quals, str):
+                quals = json.loads(quals)
+            h = {k: int(payload.get(k) or 0) for k in
+                 ("candidates", "universe", "facts", "filings")}
+            h["latest"] = str(payload.get("latest") or "")[:10] or None
+            forms = [(r["form"], int(r["n"])) for r in (payload.get("forms") or [])]
+            q = [(r["status"], r.get("stage") or "", r.get("reason_code") or "", int(r["n"]))
+                 for r in (quals or [])]
+            return h, forms or list(SNAP_FORMS), q, True
+        except Exception as e:
+            last = e
+            time.sleep(1.0 * (attempt + 1))
+    globals()["LAST_ERROR"] = str(last)[:300]
+    return dict(SNAPSHOT), list(SNAP_FORMS), [], False
+
+
+def _run(sql, params=None, attempts=3, timeout=25):
+    import time
     import psycopg
     last = None
     for a in range(attempts):
@@ -178,51 +235,27 @@ def _run(sql, params=None, attempts=2, timeout=20):
                 return pd.read_sql(sql, c, params=params)
         except Exception as e:
             last = e
+            time.sleep(1.2 * (a + 1))
     raise last
 
+
+@st.cache_data(ttl=120, show_spinner=False)
+def query(sql, params=None):
+    return _run(sql, params)
+
+
 def execute(sql, params=None):
-    _run(sql, params, attempts=2, timeout=15)
-
-@st.cache_data(ttl=300, show_spinner=False)
-def boot():
-    """ONE connection, all header queries. Returns None if DB unreachable."""
     import psycopg
-    if not dsn():
-        return None
-    try:
-        with psycopg.connect(dsn(), connect_timeout=20) as c:
-            h = pd.read_sql("""SELECT (SELECT COUNT(*) FROM companies) candidates,
-                 (SELECT COUNT(*) FROM companies WHERE active) universe,
-                 (SELECT COUNT(*) FROM facts) facts,
-                 (SELECT COUNT(*) FROM filings) filings,
-                 (SELECT MAX(filed) FROM filings) latest""", c).iloc[0]
-            f = pd.read_sql("""SELECT form, COUNT(*) n FROM filings
-                 GROUP BY form ORDER BY n DESC LIMIT 10""", c)
-            try:
-                q = pd.read_sql("""SELECT status, reason_code, COUNT(*) n
-                     FROM qualification_log WHERE as_of=CURRENT_DATE
-                     GROUP BY status, reason_code ORDER BY n DESC""", c)
-            except Exception:
-                q = pd.DataFrame(columns=["status", "reason_code", "n"])
-            try:
-                b = pd.read_sql("""SELECT day, provider, calls, tokens FROM llm_budget
-                     ORDER BY day DESC, provider""", c)
-            except Exception:
-                b = pd.DataFrame(columns=["day", "provider", "calls", "tokens"])
-        return {"candidates": int(h.candidates), "universe": int(h.universe),
-                "facts": int(h.facts), "filings": int(h.filings),
-                "latest": str(h.latest)[:10] if h.latest is not None else None,
-                "forms": [(r.form, int(r.n)) for r in f.itertuples()],
-                "qual": q, "budget": b}
-    except Exception:
-        return None
+    with psycopg.connect(dsn(), connect_timeout=15) as c:
+        c.execute(sql, params); c.commit()
 
-@st.cache_data(ttl=300, show_spinner=False)
+
+@st.cache_data(ttl=120, show_spinner=False)
 def universe_rows():
     global LAST_ERROR
     tags = list(REV_TAGS)
     try:
-        d = _run("""
+        d = query("""
             SELECT c.cik, c.ticker, c.name, c.exchange,
                    lr.val AS revenue, lr.period_end AS period,
                    COALESCE(q.n, 0) AS quarters
@@ -242,48 +275,134 @@ def universe_rows():
         return pd.DataFrame(columns=["cik", "ticker", "name", "exchange",
                                      "revenue", "period", "quarters"]), False
 
+
 @st.cache_data(ttl=60, show_spinner=False)
 def watchlist():
     try:
-        return set(_run("SELECT cik FROM watchlist").cik.astype(str))
+        return set(query("SELECT cik FROM watchlist").cik.astype(str))
     except Exception:
         return set()
+
 
 @st.cache_data(ttl=60, show_spinner=False)
 def saved_views():
     try:
-        return _run("SELECT name, payload FROM views ORDER BY name")
+        return query("SELECT name, payload FROM views ORDER BY name")
     except Exception:
         return pd.DataFrame(columns=["name", "payload"])
+
 
 @st.cache_data(ttl=60, show_spinner=False)
 def journal_rows():
     try:
-        return _run("SELECT id, created, title, ticker, stance, body "
-                    "FROM journal ORDER BY id DESC")
+        return query("SELECT id, created, title, ticker, stance, body "
+                     "FROM journal ORDER BY id DESC")
     except Exception:
         return pd.DataFrame(columns=["id", "created", "title", "ticker", "stance", "body"])
 
-# ─────────────────────────── chrome ───────────────────────────
-B = boot()
-LIVE = B is not None
-H = {k: B[k] for k in SNAPSHOT} if LIVE else dict(SNAPSHOT)
-F = B["forms"] if LIVE else list(SNAP_FORMS)
-FRESH = B["latest"] if LIVE else None
+
+@st.cache_data(ttl=120, show_spinner=False)
+def pipeline_status():
+    try:
+        return query("SELECT * FROM pipeline_status WHERE id=1")
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def probe_log():
+    try:
+        return query("""SELECT run_on, attempted_date, http_status, status_category,
+                               response_bytes, duration_ms, parsed_count, inserted_count,
+                               error_detail
+                        FROM index_probe_log ORDER BY id DESC LIMIT 15""")
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def export_table(name):
+    sql = {
+        "companies": "SELECT * FROM companies ORDER BY ticker",
+        "filings": "SELECT * FROM filings ORDER BY filed DESC, form",
+        "facts": "SELECT * FROM facts ORDER BY cik, period_end DESC",
+        "prices": "SELECT * FROM prices ORDER BY trade_date DESC",
+        "macro": "SELECT * FROM macro ORDER BY asof DESC, series, obs_date DESC",
+        "qualification_log": "SELECT * FROM qualification_log ORDER BY id DESC",
+        "quarterly_revenue": "SELECT * FROM quarterly_revenue ORDER BY cik, fiscal_year, fiscal_quarter",
+    }.get(name)
+    if not sql:
+        return pd.DataFrame()
+    try:
+        return query(sql)
+    except Exception:
+        return pd.DataFrame()
+
+
+def dl(df, filename, label, key):
+    ok = df is not None and len(df) > 0
+    st.download_button(label,
+        data=(df.to_csv(index=False).encode("utf-8") if ok else b""),
+        file_name=filename, mime="text/csv", key=key, disabled=not ok,
+        use_container_width=True)
+
+
+def humanize(code):
+    return code.replace("_", " ").strip().capitalize() if code else "Passed all filters"
+
+
+def funnel_metrics(rows):
+    """App-side copy of the funnel arithmetic. Kept local so the app never imports
+    job-only modules (universe -> ingest.prices)."""
+    total = sum(n for _, _, _, n in rows)
+    by_status, exited_a, exited_b = {}, 0, 0
+    no_data = partial = qualified = retention = short_hist = 0
+    for status, stage, reason, n in rows:
+        by_status[status] = by_status.get(status, 0) + n
+        if stage == "retention":
+            retention += n; continue
+        if status == "QUALIFIED":
+            qualified += n
+        if stage in A_STAGES:
+            exited_a += n
+        elif stage in B_STAGES:
+            exited_b += n
+        if reason == "PRICE_DATA_UNAVAILABLE":
+            no_data += n
+        elif reason == "INSUFFICIENT_PRICE_HISTORY":
+            partial += n
+        if reason == "INSUFFICIENT_QUARTER_HISTORY":
+            short_hist += n
+    ft = total - retention
+    entered_c = ft - exited_a - exited_b
+    resolved = entered_c - no_data
+    evaluable = resolved - partial
+    indet = by_status.get("INDETERMINATE", 0)
+    return dict(total=total, by_status=by_status, entered_a=ft, exited_a=exited_a,
+                exited_b=exited_b, entered_c=entered_c, qualified=qualified,
+                retention=retention, no_data=no_data, partial=partial,
+                resolved=resolved, evaluable=evaluable, short_hist=short_hist,
+                resolution_rate=(resolved / entered_c) if entered_c else None,
+                determinacy=((total - indet) / total) if total else None,
+                indeterminate_pct=(100 * indet / total) if total else None)
+
+
+H, F, QUALS, LIVE = boot()
+M = funnel_metrics QUALS if False else funnel_metrics(QUALS)
 
 st.markdown(
     '<div class="brand"><h1>◮ ASYM<em>-X</em></h1>'
     + ('<span class="chip live"><i></i>PHASE 1 · FOUNDATION LIVE</span>' if LIVE
        else '<span class="chip snap">OFFLINE · LAST SNAPSHOT</span>')
     + f'<span class="chip">{dt.date.today():%d %b %Y}</span>'
-    + (f'<span class="chip">filings thru {_esc(FRESH)}</span>' if FRESH else '')
+    + (f'<span class="chip">filings thru {_esc(H["latest"])}</span>' if H.get("latest") else '')
     + '</div>'
     '<p class="tagline">An evidence engine with adversarial reasoning — not an oracle. '
     'It scans filings, detects change before consensus, tests the economics, and hands you '
     'a short list for human investigation. <b>Research queue only. No automatic trading.</b></p>',
     unsafe_allow_html=True)
 
-nav = st.radio("nav", ["Command", "Universe", "Queue", "Journal", "Calibration"],
+nav = st.radio("nav", ["Command", "Universe", "Queue", "Journal", "Calibration", "Exports"],
                horizontal=True, label_visibility="collapsed", key="nav")
 
 a, b, c = st.columns([1.6, 1, 2])
@@ -292,6 +411,7 @@ with a:
                           key="dispatch_confirm")
     cooldown = (_time.time() - st.session_state.get("last_dispatch", 0)) < 60
     if st.button("▶  Run daily pipeline", disabled=(not confirm) or cooldown):
+        import requests
         try:
             r = requests.post(
                 f"https://api.github.com/repos/{st.secrets['GH_REPO']}"
@@ -303,14 +423,12 @@ with a:
                 st.session_state["last_dispatch"] = _time.time()
                 st.toast("Pipeline dispatched ✓", icon="✅")
             else:
-                st.toast(f"Dispatch failed ({r.status_code}) — check GH_REPO / GH_PAT",
-                         icon="⚠️")
+                st.toast(f"Dispatch failed ({r.status_code})", icon="⚠️")
         except Exception as e:
             st.toast(f"Dispatch error: {_esc(e)}", icon="⚠️")
 with b:
     if st.button("⟳  Refresh data"):
-        st.cache_data.clear()
-        st.rerun()
+        st.cache_data.clear(); st.rerun()
 with c:
     st.markdown(f'<span class="chip">universe {H["universe"]} / 500</span> '
                 f'<span class="chip">{H["facts"]:,} facts sourced</span>',
@@ -318,7 +436,6 @@ with c:
 
 st.write("")
 
-# ─────────────────────────── COMMAND ───────────────────────────
 if nav == "Command":
     pct = min(100, round(H["universe"] / 500 * 100))
     st.markdown(f"""
@@ -338,11 +455,78 @@ if nav == "Command":
     </div>
     <div style="height:16px"></div>
     <div class="panel"><h3>Universe fill — {pct}%</h3>
-      <div class="prog"><i style="width:{pct}%"></i></div>
-      <p style="color:var(--muted);font-size:13px;margin:10px 0 0">
-      The free price feed admits 8 symbols/minute, so the universe fills across several daily
-      runs. Every admitted company already carries its audited fact history.</p></div>
+      <div class="prog"><i style="width:{pct}%"></i></div></div>
     """, unsafe_allow_html=True)
+
+    st.write("")
+    st.markdown('<div class="panel"><h3>Qualification funnel — today</h3>',
+                unsafe_allow_html=True)
+    if QUALS:
+        rr = f'{M["resolution_rate"]:.3f}' if M["resolution_rate"] is not None else "—"
+        dd = f'{M["determinacy"]:.3f}' if M["determinacy"] is not None else "—"
+        ip = f'{M["indeterminate_pct"]:.1f}%' if M["indeterminate_pct"] is not None else "—"
+        tone = {"QUALIFIED": "up", "INELIGIBLE": "loss", "INDETERMINATE": "warn",
+                "QUARANTINED": "opt", "PENDING_RETRY": "info"}
+        chips = "".join(f'<span class="pill {tone.get(s,"info")}">{_esc(s)} · {n:,}</span>'
+                        for s, n in sorted(M["by_status"].items(), key=lambda x: -x[1]))
+        st.markdown(
+            f'<div class="statline">{chips}'
+            f'<span class="pill info">Stage C resolution {rr}</span>'
+            f'<span class="pill info">overall determinacy {dd}</span>'
+            f'<span class="pill warn">indeterminate {ip}</span>'
+            f'<span class="pill">new-listing short history {M["short_hist"]}</span></div>'
+            f'<div class="statline">'
+            f'<span class="chip">entered A {M["entered_a"]}</span>'
+            f'<span class="chip">exited A {M["exited_a"]}</span>'
+            f'<span class="chip">exited B {M["exited_b"]}</span>'
+            f'<span class="chip">entered C {M["entered_c"]}</span>'
+            f'<span class="chip">resolved {M["resolved"]}</span>'
+            f'<span class="chip">no data {M["no_data"]}</span>'
+            f'<span class="chip">qualified {M["qualified"]}</span></div>',
+            unsafe_allow_html=True)
+        mx = max(n for _, _, _, n in QUALS) or 1
+        rows = ""
+        for i, (status, stage, code, n) in enumerate(QUALS):
+            w = max(3, round(n / mx * 100))
+            hue = HUES[i % len(HUES)]
+            rows += (f'<div class="bar-row">'
+                     f'<span class="f" title="{_esc(code or "QUALIFIED")}">'
+                     f'{_esc(humanize(code) if code else "Qualified")}</span>'
+                     f'<span class="bar" style="width:{w}%;background:linear-gradient(90deg,'
+                     f'{hue}88,{hue})"></span><span class="v">{n:,}</span></div>')
+        st.markdown(rows, unsafe_allow_html=True)
+        qdf = pd.DataFrame(QUALS, columns=["status", "stage", "reason_code", "count"])
+        st.write("")
+        dl(qdf, f"qualification_decisions_{dt.date.today()}.csv",
+           "⬇ Download decisions (CSV)", "dl_quals")
+    else:
+        st.markdown('<div class="empty"><b>No qualification decisions logged today.</b><br>'
+                    'Run the daily pipeline to evaluate candidates.</div>',
+                    unsafe_allow_html=True)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    st.write("")
+    st.markdown('<div class="panel"><h3>Pipeline freshness — four signals</h3>',
+                unsafe_allow_html=True)
+    PS = pipeline_status()
+    if len(PS):
+        r = PS.iloc[0]
+        st.markdown(
+            '<div class="statline">'
+            f'<span class="chip">last success {_esc(str(r.get("last_success_at"))[:16])}</span>'
+            f'<span class="chip">index retrieved {_esc(r.get("latest_index_date"))}</span>'
+            f'<span class="chip">filing observed {_esc(r.get("latest_filing_observed"))}</span>'
+            f'<span class="chip">filing inserted {_esc(r.get("latest_filing_inserted"))}</span>'
+            f'<span class="pill warn">{_esc(r.get("index_status"))}</span></div>',
+            unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="empty">No pipeline status recorded yet.</div>',
+                    unsafe_allow_html=True)
+    PL = probe_log()
+    if len(PL):
+        st.dataframe(PL, use_container_width=True, hide_index=True)
+        dl(PL, "index_probe_log.csv", "⬇ Download index probe log", "dl_probe")
+    st.markdown('</div>', unsafe_allow_html=True)
 
     st.write("")
     left, right = st.columns([1.25, 1])
@@ -351,12 +535,14 @@ if nav == "Command":
         rows = ""
         for i, (form, n) in enumerate(F):
             w = max(3, round(n / mx * 100))
+            hue = HUES[i % len(HUES)]
             rows += (f'<div class="bar-row"><span class="f">{_esc(form)}</span>'
                      f'<span class="bar" style="width:{w}%;background:linear-gradient(90deg,'
-                     f'{HUES[i % len(HUES)]}88,{HUES[i % len(HUES)]})"></span>'
-                     f'<span class="v">{n:,}</span></div>')
-        st.markdown(f'<div class="panel"><h3>Filings by type — what the engine is reading</h3>'
-                    f'{rows}</div>', unsafe_allow_html=True)
+                     f'{hue}88,{hue})"></span><span class="v">{n:,}</span></div>')
+        st.markdown(f'<div class="panel"><h3>Filings by type</h3>{rows}</div>',
+                    unsafe_allow_html=True)
+        dl(pd.DataFrame(F, columns=["form", "count"]), "filings_by_type.csv",
+           "⬇ Download filings by type", "dl_forms")
     with right:
         st.markdown("""
         <div class="panel"><h3>Delivery roadmap</h3><div class="phases">
@@ -373,38 +559,20 @@ if nav == "Command":
         </div>""", unsafe_allow_html=True)
 
     st.write("")
-    st.markdown('<div class="panel"><h3>Qualification decisions today</h3>',
-                unsafe_allow_html=True)
-    Q = B["qual"] if LIVE else pd.DataFrame(columns=["status", "reason_code", "n"])
-    if len(Q):
-        tones = {"QUALIFIED": "up", "INELIGIBLE": "loss", "INDETERMINATE": "warn"}
-        body = ""
-        for r in Q.itertuples():
-            tone = tones.get(r.status, "info")
-            body += (f"<tr><td><span class='pill {tone}'>{_esc(r.status)}</span></td>"
-                     f"<td>{_esc(r.reason_code) or '—'}</td><td>{int(r.n):,}</td></tr>")
-        st.markdown(f'<div class="tblwrap"><table class="tbl"><thead><tr>'
-                    f'<th>Status</th><th>Reason</th><th>Count</th></tr></thead>'
-                    f'<tbody>{body}</tbody></table></div>', unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="empty"><b>No qualification decisions logged today.</b><br>'
-                    'Run the daily pipeline to evaluate candidates.</div>',
-                    unsafe_allow_html=True)
-    st.markdown('</div>', unsafe_allow_html=True)
-
-    st.write("")
+    try:
+        bud = query("SELECT day, provider, calls, tokens FROM llm_budget ORDER BY day DESC")
+    except Exception:
+        bud = pd.DataFrame()
     st.markdown('<div class="panel"><h3>AI budget ledger</h3>', unsafe_allow_html=True)
-    Bud = B["budget"] if LIVE else pd.DataFrame()
-    if len(Bud):
-        st.dataframe(Bud, use_container_width=True, hide_index=True)
+    if len(bud):
+        st.dataframe(bud, use_container_width=True, hide_index=True)
+        dl(bud, "llm_budget.csv", "⬇ Download ledger", "dl_bud")
     else:
         st.markdown('<div class="empty"><b>No model calls yet — and that is correct.</b><br>'
-                    'Phase 1 is deterministic: Python reads every filing. The analyst team '
-                    '(Gemini → Groq → OpenRouter, budgeted) wakes in Phase 3.</div>',
+                    'Phase 1 is deterministic. The analyst team wakes in Phase 3.</div>',
                     unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
 
-# ─────────────────────────── UNIVERSE ───────────────────────────
 elif nav == "Universe":
     U, u_live = universe_rows()
     WL = watchlist()
@@ -429,7 +597,7 @@ elif nav == "Universe":
     with k7:
         st.toggle("Watchlist only", key="u_staronly")
     with k8:
-        st.selectbox("Rows", [25, 50, 100, 200], index=1, key="u_pagesize")
+        st.selectbox("Rows", [25, 50, 100, 200, 500], index=1, key="u_pagesize")
     v1, v2, v3, v4 = st.columns([2, 1, 1.4, 1])
     with v1:
         st.selectbox("Saved view", ["—"] + V.name.tolist(), key="u_view")
@@ -452,9 +620,7 @@ elif nav == "Universe":
                     execute("""INSERT INTO views(name,payload) VALUES(%s,%s)
                                ON CONFLICT(name) DO UPDATE SET payload=EXCLUDED.payload""",
                             (st.session_state.u_viewname.strip(), json.dumps(payload)))
-                    st.cache_data.clear()
-                    st.toast("View saved ✓", icon="💾")
-                    st.rerun()
+                    st.cache_data.clear(); st.toast("View saved ✓", icon="💾"); st.rerun()
                 except Exception as e:
                     st.toast(f"Save failed: {_esc(e)}", icon="⚠️")
     r1, r2 = st.columns([1, 3])
@@ -468,9 +634,7 @@ elif nav == "Universe":
         if st.button("Delete saved view") and st.session_state.u_view != "—":
             try:
                 execute("DELETE FROM views WHERE name=%s", (st.session_state.u_view,))
-                st.cache_data.clear()
-                st.toast("View deleted", icon="🗑")
-                st.rerun()
+                st.cache_data.clear(); st.toast("View deleted", icon="🗑"); st.rerun()
             except Exception as e:
                 st.toast(f"Delete failed: {_esc(e)}", icon="⚠️")
     st.markdown('</div>', unsafe_allow_html=True)
@@ -479,16 +643,20 @@ elif nav == "Universe":
     if not u_live:
         st.markdown(f'<div class="empty"><b>Could not load the universe.</b><br>'
                     f'<span style="color:var(--muted);font-size:12px">'
-                    f'{_esc(LAST_ERROR) or "connection timed out"}</span><br><br>'
-                    f'Press <b>⟳ Refresh data</b> above. If the database was asleep, '
-                    f'the second try usually works.</div>', unsafe_allow_html=True)
+                    f'{_esc(LAST_ERROR) or "connection timed out"}</span></div>',
+                    unsafe_allow_html=True)
+    elif not len(U):
+        st.markdown('<div class="empty"><b>The universe is empty right now.</b><br>'
+                    'Check Command → Qualification funnel for the exact reasons.</div>',
+                    unsafe_allow_html=True)
     else:
         d = U.copy()
         d["revenue"] = pd.to_numeric(d.revenue, errors="coerce").fillna(0)
         d["quarters"] = pd.to_numeric(d.quarters, errors="coerce").fillna(0).astype(int)
         s = st.session_state.u_search.strip().lower()
         if s:
-            d = d[d.ticker.str.lower().str.contains(s) | d.name.str.lower().str.contains(s)]
+            d = d[d.ticker.str.lower().str.contains(s, regex=False) |
+                  d.name.str.lower().str.contains(s, regex=False)]
         if st.session_state.u_exch:
             d = d[d.exchange.isin(st.session_state.u_exch)]
         d = d[d.quarters >= st.session_state.u_minq]
@@ -504,8 +672,7 @@ elif nav == "Universe":
                     unsafe_allow_html=True)
         st.write("")
         if not len(d):
-            st.markdown('<div class="empty"><b>No companies match these filters.</b><br>'
-                        'Loosen a control above — the universe is still filling toward 500.</div>',
+            st.markdown('<div class="empty"><b>No companies match these filters.</b></div>',
                         unsafe_allow_html=True)
         else:
             body = ""
@@ -520,6 +687,14 @@ elif nav == "Universe":
                         f'<th>Ticker</th><th>Company</th><th>Exch</th><th>Latest revenue</th>'
                         f'<th>History</th><th>Period</th></tr></thead><tbody>{body}</tbody>'
                         f'</table></div>', unsafe_allow_html=True)
+            exp = d.copy()
+            exp["watchlisted"] = exp.cik.astype(str).isin(WL)
+            exp["revenue_musd"] = (exp.revenue / 1e6).round(2)
+            exp = exp[["cik", "ticker", "name", "exchange", "revenue_musd",
+                       "quarters", "period", "watchlisted"]]
+            st.write("")
+            dl(exp, f"universe_view_{dt.date.today()}.csv",
+               "⬇ Download this view (CSV)", "dl_universe")
 
         st.write("")
         d1, d2 = st.columns([1.4, 2])
@@ -535,9 +710,7 @@ elif nav == "Universe":
                         cik = str(U[U.ticker == t].iloc[0].cik)
                         execute("INSERT INTO watchlist(cik,ticker) VALUES(%s,%s) "
                                 "ON CONFLICT DO NOTHING", (cik, t))
-                    st.cache_data.clear()
-                    st.toast(f"{len(bulk)} added ✓", icon="★")
-                    st.rerun()
+                    st.cache_data.clear(); st.toast(f"{len(bulk)} added ✓", icon="★"); st.rerun()
                 except Exception as e:
                     st.toast(f"Failed: {_esc(e)}", icon="⚠️")
         with b2:
@@ -547,9 +720,7 @@ elif nav == "Universe":
                     for cik, _ in removed:
                         execute("DELETE FROM watchlist WHERE cik=%s", (cik,))
                     st.session_state["undo_wl"] = removed
-                    st.cache_data.clear()
-                    st.toast(f"{len(removed)} removed", icon="🗑")
-                    st.rerun()
+                    st.cache_data.clear(); st.toast(f"{len(removed)} removed", icon="🗑"); st.rerun()
                 except Exception as e:
                     st.toast(f"Failed: {_esc(e)}", icon="⚠️")
         with b3:
@@ -558,9 +729,7 @@ elif nav == "Universe":
                     for cik, t in st.session_state.pop("undo_wl"):
                         execute("INSERT INTO watchlist(cik,ticker) VALUES(%s,%s) "
                                 "ON CONFLICT DO NOTHING", (cik, t))
-                    st.cache_data.clear()
-                    st.toast("Restored ✓", icon="↩️")
-                    st.rerun()
+                    st.cache_data.clear(); st.toast("Restored ✓", icon="↩️"); st.rerun()
                 except Exception as e:
                     st.toast(f"Undo failed: {_esc(e)}", icon="⚠️")
 
@@ -568,9 +737,9 @@ elif nav == "Universe":
             row = U[U.ticker == pick].iloc[0]
             cik = str(row.cik)
             try:
-                facts = _run("""SELECT tag, val, unit, period_end, form, accession, filed
+                facts = query("""SELECT tag, val, unit, period_end, form, accession, filed
                                  FROM facts WHERE cik=%s
-                                 ORDER BY period_end DESC LIMIT 24""", (cik,))
+                                 ORDER BY period_end DESC LIMIT 200""", (cik,))
             except Exception:
                 facts = pd.DataFrame()
             starred = cik in WL
@@ -580,10 +749,9 @@ elif nav == "Universe":
                         f'<span class="chip">CIK {_esc(cik)}</span> '
                         f'<span class="chip">{int(row.quarters)} operating quarters</span></div>',
                         unsafe_allow_html=True)
-            t1, t2 = st.columns([1, 2])
+            t1, t2, t3 = st.columns([1, 1.4, 1.4])
             with t1:
-                if st.button("☆ Remove from watchlist" if starred
-                             else "★ Add to watchlist"):
+                if st.button("☆ Remove from watchlist" if starred else "★ Add to watchlist"):
                     try:
                         if starred:
                             execute("DELETE FROM watchlist WHERE cik=%s", (cik,))
@@ -591,19 +759,19 @@ elif nav == "Universe":
                         else:
                             execute("INSERT INTO watchlist(cik,ticker) VALUES(%s,%s) "
                                     "ON CONFLICT DO NOTHING", (cik, row.ticker))
-                        st.cache_data.clear()
-                        st.rerun()
+                        st.cache_data.clear(); st.rerun()
                     except Exception as e:
                         st.toast(f"Failed: {_esc(e)}", icon="⚠️")
             with t2:
                 st.markdown(f'<a href="https://www.sec.gov/cgi-bin/browse-edgar?'
-                            f'action=getcompany&CIK={_esc(cik)}&type=10-K&dateb=&owner=include'
-                            f'&count=40" target="_blank">'
-                            f'Open this company’s filings on SEC EDGAR ↗</a>',
+                            f'action=getcompany&CIK={_esc(cik)}&type=10-K&count=40" '
+                            f'target="_blank">Open filings on SEC EDGAR ↗</a>',
                             unsafe_allow_html=True)
+            with t3:
+                dl(facts, f"facts_{row.ticker}.csv", "⬇ Download facts", "dl_facts_one")
             if len(facts):
                 fb = ""
-                for r in facts.itertuples():
+                for r in facts.head(24).itertuples():
                     acc = str(r.accession)
                     link = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
                             f"{acc.replace('-', '')}/{_esc(acc)}-index.htm")
@@ -616,26 +784,27 @@ elif nav == "Universe":
                 st.markdown(f'<div class="tblwrap"><table class="tbl"><thead><tr><th>Fact</th>'
                             f'<th>Value</th><th>Period</th><th>Form</th>'
                             f'<th>Accession (source)</th><th>Filed</th></tr></thead>'
-                            f'<tbody>{fb}</tbody></table></div>', unsafe_allow_html=True)
+                            f'<tbody>{fb}</tbody></table></div>'
+                            f'<p style="color:var(--muted);font-size:12px">Showing 24 of '
+                            f'{len(facts)} rows — download for the full set.</p>',
+                            unsafe_allow_html=True)
             else:
                 st.markdown('<div class="empty">No facts stored for this company yet.</div>',
                             unsafe_allow_html=True)
 
-# ─────────────────────────── QUEUE ───────────────────────────
 elif nav == "Queue":
     st.markdown("""
     <div class="panel"><h3>Research queue</h3>
     <div class="empty"><b>Scores arrive in Phase 2 — nothing here is a recommendation.</b><br>
-    The deterministic engines (quality · inflection · valuation · expectations · risk caps)
-    are being wired now. Until then the queue stays honestly empty rather than inventing
-    ideas.</div></div>""", unsafe_allow_html=True)
+    The deterministic engines are being wired now. The queue stays honestly empty rather
+    than inventing ideas.</div></div>""", unsafe_allow_html=True)
     st.write("")
     st.markdown('<div class="panel"><h3>The asymmetry test — worked example</h3>',
                 unsafe_allow_html=True)
-    scen = [("Bear", 25, -60, -15.0, "loss"), ("Base", 45, 40, 18.0, "info"),
-            ("Bull", 25, 250, 62.5, "up"), ("Outlier", 5, 700, 35.0, "opt")]
+    scen = [("Bear", 25, -15.0, "loss"), ("Base", 45, 18.0, "info"),
+            ("Bull", 25, 62.5, "up"), ("Outlier", 5, 35.0, "opt")]
     rows = ""
-    for name, p, ret, contrib, tone in scen:
+    for name, p, contrib, tone in scen:
         w = min(100, abs(contrib) / 70 * 100)
         rows += (f'<div class="bar-row"><span class="f">{name} · {p}%</span>'
                  f'<span class="bar" style="width:{w}%;background:var(--{tone})"></span>'
@@ -645,30 +814,21 @@ elif nav == "Queue":
       <span class="pill up">EV +100.5%</span>
       <span class="pill up">AR 6.5 → priority investigation</span>
       <span class="pill warn">challenge every assumption above AR 4</span>
-    </div>
-    <p style="color:var(--muted);font-size:13px;margin-top:12px">
-    AR = (P·bull upside + P·outlier upside) ÷ (P·permanent loss). Permanent loss is an
-    explicit, justified assumption — never silently equated to a drawdown. If it is unknown,
-    the company is UNRANKED, not flattered.</p></div>""", unsafe_allow_html=True)
+    </div></div>""", unsafe_allow_html=True)
     st.write("")
     st.markdown("""
     <div class="panel"><h3>Hard brakes — applied after any model speaks</h3>
     <div class="rule red">Going-concern warning → score capped at 50</div>
     <div class="rule red">Serious unresolved accounting issue → capped at 50</div>
-    <div class="rule amber">Funding runway &lt; 12 months (or unknown) → capped at 55</div>
+    <div class="rule amber">Funding runway &lt; 12 months → capped at 55</div>
     <div class="rule amber">Repeated promotional behaviour + dilution → capped at 55</div>
-    <div class="rule amber">Dependence on one unverified customer → capped at 60</div>
     <div class="rule">Evidence coverage &lt; 70% → NO RANK at all</div>
     <div class="rule">No clear thesis-invalidation condition → REJECT</div>
     </div>""", unsafe_allow_html=True)
 
-# ─────────────────────────── JOURNAL (XSS-safe) ───────────────────────────
 elif nav == "Journal":
     st.markdown('<div class="panel"><h3>Decision journal</h3>'
-                '<span class="chip snap">PRIVATE · never sent to free-tier models</span>'
-                '<p style="color:var(--muted);font-size:13px;margin:10px 0 0">Record every '
-                'thesis <i>before</i> outcomes are known. This is the raw material of '
-                'calibration. All entries render as escaped text — never as code.</p></div>',
+                '<span class="chip snap">PRIVATE · never sent to free-tier models</span></div>',
                 unsafe_allow_html=True)
     st.write("")
     J = journal_rows()
@@ -676,9 +836,7 @@ elif nav == "Journal":
     with st.form("jform", clear_on_submit=True):
         f1, f2, f3 = st.columns([2.4, 1, 1.4])
         with f1:
-            title = st.text_input("Thesis title",
-                                  value=editing["title"] if editing else "",
-                                  placeholder="e.g. Grid-equipment bottleneck, 2nd-order supplier")
+            title = st.text_input("Thesis title", value=editing["title"] if editing else "")
         with f2:
             ticker = st.text_input("Ticker", value=editing["ticker"] if editing else "")
         with f3:
@@ -693,8 +851,7 @@ elif nav == "Journal":
         with s2:
             cancelled = st.form_submit_button("Cancel edit")
         if cancelled:
-            st.session_state.pop("j_edit", None)
-            st.rerun()
+            st.session_state.pop("j_edit", None); st.rerun()
         if submitted:
             if not title.strip():
                 st.toast("A thesis needs a title.", icon="⚠️")
@@ -702,9 +859,8 @@ elif nav == "Journal":
                 try:
                     if editing:
                         execute("UPDATE journal SET title=%s,ticker=%s,stance=%s,body=%s "
-                                "WHERE id=%s",
-                                (title.strip(), ticker.strip().upper(), stance, body,
-                                 editing["id"]))
+                                "WHERE id=%s", (title.strip(), ticker.strip().upper(),
+                                                stance, body, editing["id"]))
                         st.session_state.pop("j_edit", None)
                         st.toast("Entry updated ✓", icon="✏️")
                     else:
@@ -712,18 +868,17 @@ elif nav == "Journal":
                                 "VALUES(%s,%s,%s,%s)",
                                 (title.strip(), ticker.strip().upper(), stance, body))
                         st.toast("Entry recorded ✓", icon="📓")
-                    st.cache_data.clear()
-                    st.rerun()
+                    st.cache_data.clear(); st.rerun()
                 except Exception as e:
                     st.toast(f"Save failed: {_esc(e)}", icon="⚠️")
 
-    js = st.text_input("Search journal", key="j_search",
-                       placeholder="filter by title / ticker…")
+    js = st.text_input("Search journal", key="j_search")
     if len(J):
         if js.strip():
-            m = (J.title.str.contains(js, case=False, na=False) |
-                 J.ticker.str.contains(js, case=False, na=False))
+            m = (J.title.str.contains(js, case=False, na=False, regex=False) |
+                 J.ticker.fillna("").str.contains(js, case=False, na=False, regex=False))
             J = J[m]
+        dl(J, "journal.csv", "⬇ Download journal (CSV)", "dl_journal")
         tones = {"Thesis forming": "info", "Watching": "warn",
                  "Invalidated": "loss", "Rejected": "loss"}
         for r in J.itertuples():
@@ -747,8 +902,7 @@ elif nav == "Journal":
                         execute("DELETE FROM journal WHERE id=%s", (int(r.id),))
                         st.session_state["undo_j"] = {"title": r.title, "ticker": r.ticker,
                                                       "stance": r.stance, "body": r.body}
-                        st.cache_data.clear()
-                        st.toast("Deleted — Undo available", icon="🗑")
+                        st.cache_data.clear(); st.toast("Deleted — Undo available", icon="🗑")
                         st.rerun()
                     except Exception as e:
                         st.toast(f"Delete failed: {_esc(e)}", icon="⚠️")
@@ -756,22 +910,17 @@ elif nav == "Journal":
             if st.button("↩️ Undo last delete"):
                 u = st.session_state.pop("undo_j")
                 try:
-                    execute("INSERT INTO journal(title,ticker,stance,body) "
-                            "VALUES(%s,%s,%s,%s)",
+                    execute("INSERT INTO journal(title,ticker,stance,body) VALUES(%s,%s,%s,%s)",
                             (u["title"], u["ticker"], u["stance"], u["body"]))
-                    st.cache_data.clear()
-                    st.toast("Restored ✓", icon="↩️")
-                    st.rerun()
+                    st.cache_data.clear(); st.toast("Restored ✓", icon="↩️"); st.rerun()
                 except Exception as e:
                     st.toast(f"Undo failed: {_esc(e)}", icon="⚠️")
     else:
-        st.markdown('<div class="empty"><b>No entries yet.</b> Write the first thesis above — '
-                    'before the outcome is known.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="empty"><b>No entries yet.</b></div>', unsafe_allow_html=True)
 
-# ─────────────────────────── CALIBRATION ───────────────────────────
 elif nav == "Calibration":
     try:
-        P = _run("SELECT p_success, outcome, selected FROM predictions")
+        P = query("SELECT p_success, outcome, selected FROM predictions")
     except Exception:
         P = pd.DataFrame()
     resolved = P[P.outcome.notna()] if len(P) and "outcome" in P.columns else pd.DataFrame()
@@ -779,28 +928,44 @@ elif nav == "Calibration":
     if len(resolved):
         brier = ((resolved.p_success - resolved.outcome) ** 2).mean()
         st.markdown(f'<div class="metric-grid"><div class="card up"><div class="lbl">'
-                    f'Brier score</div><div class="num">{brier:.3f}</div>'
-                    f'<div class="sub">lower = better calibrated</div></div>'
+                    f'Brier score</div><div class="num">{brier:.3f}</div></div>'
                     f'<div class="card info"><div class="lbl">Resolved cases</div>'
-                    f'<div class="num">{len(resolved)}</div>'
-                    f'<div class="sub">selected + rejected</div></div></div>',
+                    f'<div class="num">{len(resolved)}</div></div></div>',
                     unsafe_allow_html=True)
+        dl(resolved, "predictions_resolved.csv", "⬇ Download resolved cases", "dl_pred")
     else:
         st.markdown(f'<div class="empty"><b>N/A — no resolved outcomes yet, and that is '
-                    f'honest.</b><br>{len(P)} predictions logged so far. Candidates assigned '
-                    f'20% success should succeed ~20% of the time; we will only claim '
-                    f'calibration once outcomes resolve. Every rejected company is logged '
-                    f'too — no survivorship bias.</div>', unsafe_allow_html=True)
-    st.markdown("""
-    <p style="color:var(--muted);font-size:13px;margin-top:14px">
-    Brier = mean( (predicted − outcome)² ). Reliability bins and a comparison against simple
-    factor baselines appear here as the paper record matures (Phase 5).</p></div>""",
-                unsafe_allow_html=True)
+                    f'honest.</b><br>{len(P)} predictions logged so far.</div>',
+                    unsafe_allow_html=True)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+elif nav == "Exports":
+    st.markdown('<div class="panel"><h3>Full table exports</h3>'
+                '<p style="color:var(--muted);font-size:13px;margin:0 0 6px">'
+                'Every table, complete, as CSV. Large exports are cached for 5 minutes — '
+                'the first click may take a few seconds.</p></div>', unsafe_allow_html=True)
+    st.write("")
+    for name, label, note in [
+        ("companies", "Companies / candidates", "6k rows"),
+        ("filings", "Filings", "1.5k rows"),
+        ("qualification_log", "Qualification log", "full decision records incl. filters JSON"),
+        ("quarterly_revenue", "Quarterly revenue (normalized)", "derived quarters"),
+        ("prices", "Prices", "EOD history"),
+        ("macro", "Macro vintages", "ALFRED as-of series"),
+        ("facts", "Financial facts", "250k+ rows — large file, allow time"),
+    ]:
+        c1, c2 = st.columns([2.2, 1.4])
+        with c1:
+            st.markdown(f'<div class="jcard"><h4>{_esc(label)}</h4>'
+                        f'<div class="meta">{_esc(note)}</div></div>', unsafe_allow_html=True)
+        with c2:
+            df = export_table(name)
+            dl(df, f"{name}_{dt.date.today()}.csv",
+               f"⬇ {len(df):,} rows" if len(df) else "⬇ unavailable", f"dl_full_{name}")
 
 st.write("")
 st.markdown('<p style="color:var(--muted);font-size:12px;text-align:center;padding:14px 0">'
             '◮ ASYM-X · built at $0 on Streamlit + GitHub + Neon + SEC EDGAR / FRED · '
             'evidence first, judgment human.<br>'
-            'Access is controlled by Streamlit Cloud private-app viewer auth — keep this app '
-            'private. GH_PAT must be a fine-grained token scoped to Actions (read &amp; write) '
-            'on this repository only.</p>', unsafe_allow_html=True)
+            'Keep this app private. GH_PAT must be fine-grained, Actions read+write, '
+            'this repository only.</p>', unsafe_allow_html=True)
