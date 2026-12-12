@@ -1,19 +1,12 @@
 """Immutable point-in-time fact selection.
 
-Selection is a PURE function over observations, unit-testable without a database.
-The database performs availability filtering only (filed_at <= asof); all ordering
-rules live here.
-
 Economic identity: (taxonomy, tag, unit, period_start, period_end, dimension_key)
-Selection: latest filed_at, then accession, then raw_fact_id.
-Values are Decimal for exact reproducibility.
+Selection: latest filed_at, then accession, then raw_fact_id. Values are Decimal.
 
-CONTINUITY: (fy, fp) is NOT sufficient to separate reporting entities. Fresh-start
-accounting (e.g. post-Chapter-11 successor periods) can share fy/fp with predecessor
-periods. We therefore DETECT non-standard periods and refuse to build a clean series
-rather than silently blending entities. Correct segmentation requires filing text.
+Continuity detection uses DURATION CLASSES, not start-date sharing. The earlier
+shared-anchor rule false-flagged the earliest annual period of every company and
+every non-calendar fiscal year.
 """
-from collections import Counter
 from datetime import date
 from decimal import Decimal
 
@@ -27,7 +20,8 @@ INSTANT_TAGS = frozenset({
     "ContractWithCustomerLiabilityNoncurrent", "RevenueRemainingPerformanceObligation",
 })
 
-QUARTER_DAYS = (75, 105)
+QUARTER = (75, 105)
+DUR_CLASSES = (QUARTER, (165, 200), (255, 295), (350, 380))
 
 
 def _dec(v):
@@ -41,6 +35,17 @@ def _s(v):
 def _d(s):
     y, m, dd = map(int, _s(s)[:10].split("-"))
     return date(y, m, dd)
+
+
+def _days(o):
+    return (_d(o["period_end"]) - _d(o["period_start"])).days + 1
+
+
+def _cls(days):
+    for c in DUR_CLASSES:
+        if c[0] <= days <= c[1]:
+            return c
+    return None
 
 
 def economic_key(obs):
@@ -63,11 +68,9 @@ def select_asof(observations, asof):
                                  accession=o.get("accession")))
             continue
         candidates.setdefault(economic_key(o), []).append(o)
-
     selected, audit = {}, {}
     for k, group in candidates.items():
-        ordered = sorted(group, key=_rank)
-        winner = ordered[-1]
+        winner = sorted(group, key=_rank)[-1]
         selected[k] = winner
         audit[k] = dict(candidates=len(group), superseded=len(group) - 1,
                         chosen_accession=winner.get("accession"),
@@ -79,7 +82,7 @@ def select_asof(observations, asof):
 
 def facts_asof(dsn, cik, asof):
     from asymx import store
-    with store.conn(S_neon(dsn)) as c:
+    with store.conn(dsn) as c:
         rows = c.execute("""
             SELECT raw_fact_id, cik, source_kind, accession, taxonomy, tag, unit,
                    period_start, period_end, fy, fp, form, frame, dimension_key,
@@ -93,10 +96,6 @@ def facts_asof(dsn, cik, asof):
     return select_asof(obs, asof)
 
 
-def S_neon(dsn):
-    return dsn
-
-
 def _concept(selected, tag, unit, dimension_key):
     return [o for o in selected.values()
             if o.get("tag") == tag and _s(o.get("unit")) == unit
@@ -104,28 +103,35 @@ def _concept(selected, tag, unit, dimension_key):
 
 
 def period_anomalies(selected, tag, unit="USD", dimension_key=""):
-    """Flag durations whose start is neither a shared fiscal anchor nor a standalone
-    quarter. Catches fresh-start successor stubs without false-positiving on 52/53-week
-    retail calendars (whose anchors are shared across Q1/H1/9M/FY)."""
+    """Two rules, both duration-based:
+      1. NON_STANDARD_DURATION — length fits no fiscal class (e.g. 5d, 40d stubs).
+      2. SUCCESSOR_STUB_SUSPECTED — shares period_end with a longer period but is not
+         a standalone quarter (e.g. BTU 2016-04-13..2016-12-31, 263d).
+    Normal annual, 53-week, and non-calendar fiscal years are NOT flagged."""
     obs = [o for o in _concept(selected, tag, unit, dimension_key) if o.get("period_start")]
-    starts = Counter(_s(o["period_start"]) for o in obs)
+    by_end = {}
+    for o in obs:
+        by_end.setdefault(_s(o["period_end"]), []).append(o)
     out = []
     for o in obs:
-        days = (_d(o["period_end"]) - _d(o["period_start"])).days + 1
-        is_quarter = QUARTER_DAYS[0] <= days <= QUARTER_DAYS[1]
-        shared_anchor = starts[_s(o["period_start"])] > 1
-        if not is_quarter and not shared_anchor:
-            out.append(dict(reason="NON_STANDARD_PERIOD_START", tag=tag,
-                            period_start=_s(o["period_start"]), period_end=_s(o["period_end"]),
-                            duration_days=days, accession=o.get("accession"),
-                            raw_fact_id=o.get("raw_fact_id")))
+        days = _days(o)
+        c = _cls(days)
+        reason = None
+        if c is None:
+            reason = "NON_STANDARD_DURATION"
+        elif c != QUARTER:
+            for p in by_end[_s(o["period_end"])]:
+                if _s(p["period_start"]) < _s(o["period_start"]):
+                    reason = "SUCCESSOR_STUB_SUSPECTED"
+                    break
+        if reason:
+            out.append(dict(reason=reason, tag=tag, period_start=_s(o["period_start"]),
+                            period_end=_s(o["period_end"]), duration_days=days,
+                            accession=o.get("accession"), raw_fact_id=o.get("raw_fact_id")))
     return out
 
 
 def series(selected, tag, unit="USD", dimension_key=""):
-    """Duration observations ordered by period. Returns (rows, issues).
-    Callers MUST inspect issues; a non-empty list means the series may span
-    reporting entities and must not be used for trend math without adjudication."""
     obs = [o for o in _concept(selected, tag, unit, dimension_key) if o.get("period_start")]
     rows = sorted(obs, key=lambda o: (_s(o["period_start"]), _s(o["period_end"])))
     return rows, period_anomalies(selected, tag, unit, dimension_key)
@@ -137,8 +143,6 @@ def latest_instant(selected, tag, unit="USD", dimension_key=""):
 
 
 def filter_continuity(selected, seg_by_fy_fp):
-    """(fy, fp) filter. INSUFFICIENT for fresh-start entities — always combine with
-    period_anomalies(). Kept for SPAC-successor segmentation where it is adequate."""
     if not seg_by_fy_fp:
         return selected
     return {k: o for k, o in selected.items()
