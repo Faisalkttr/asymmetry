@@ -7,17 +7,10 @@ from asymx.ingest.sec import SEC
 
 EMPTY_B = ([], [], None, {})
 EMPTY_C = ([], [], None, {})
-
-# Cap on COMPANIES price-checked per run, not credits. Worst case a company costs
-# up to 3 symbol attempts, so 200 companies ~= 200-600 credits. Keep well under
-# the 800/day allowance, especially if daily also runs today.
 PRICE_COMPANY_CAP = int(os.environ.get("REQUALIFY_PRICE_CAP", "200"))
 
 
 def _screen(dsn, res, today):
-    """Persist the verdict AND set the next review date, exactly as daily does.
-    Without this, requalify leaves stale review dates and the candidate queue
-    keeps re-reading companies it already knows about."""
     universe.persist(dsn, res)
     store.set_screen(dsn, res.cik, res.status,
                      universe.review_days(res.status, res.reason_code), today)
@@ -27,8 +20,6 @@ def main():
     today = date.today()
     sec = SEC(S.sec_ua)
 
-    # Least-recently-screened first -> natural rotation across runs when the
-    # universe is larger than the per-run price cap.
     with store.conn(S.neon_dsn) as c:
         active = c.execute("""SELECT cik,ticker,name,sic,exchange FROM companies
                               WHERE active
@@ -36,17 +27,19 @@ def main():
 
     print(f"requalify {universe.POLICY}: {len(active)} active companies, "
           f"price cap {PRICE_COMPANY_CAP}")
-    print("reminder: this spends Twelve Data credits — do not run on a day "
-          "where daily has already used the allowance")
 
     kept = demoted = indet = quarantined = not_checked = errors = 0
     price_used = 0
+    sic_pairs = []
     demote_reasons, quarantined_tickers, indet_reasons = {}, [], {}
 
     for r in active:
         try:
             sub = sec.submissions(r["cik"])
-            sic = sub.get("sic") or r["sic"]
+            raw_sic = sub.get("sic")
+            if raw_sic:
+                sic_pairs.append((str(raw_sic), r["cik"]))
+            sic = raw_sic or r["sic"]
             a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
 
             if a[2]:
@@ -56,8 +49,6 @@ def main():
                 if b[2]:
                     res = universe.assemble(r["cik"], today, a, b, EMPTY_C)
                 elif price_used >= PRICE_COMPANY_CAP:
-                    # Do not assert anything about a company we did not price.
-                    # No log entry, no status change, no review-date change.
                     not_checked += 1
                     continue
                 else:
@@ -73,11 +64,9 @@ def main():
                 demoted += 1
                 demote_reasons[res.reason_code] = demote_reasons.get(res.reason_code, 0) + 1
             elif res.status == "INDETERMINATE":
-                # Never demote on inability to evaluate.
                 indet += 1
                 indet_reasons[res.reason_code] = indet_reasons.get(res.reason_code, 0) + 1
             elif res.status == "QUARANTINED":
-                # Data mismatch needs human investigation, not silent removal.
                 quarantined += 1
                 quarantined_tickers.append(f"{r['ticker']}:{res.reason_code}")
             else:
@@ -87,6 +76,10 @@ def main():
             errors += 1
             print(f"requalify skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
             continue
+
+    if sic_pairs:
+        n = store.set_sic_many(S.neon_dsn, sic_pairs)
+        print(f"sic refreshed for {n} active companies")
 
     print(f"requalify result: kept={kept} demoted={demoted} indeterminate={indet} "
           f"quarantined={quarantined} not_price_checked={not_checked} errors={errors}")
@@ -112,7 +105,9 @@ def main():
                              AND (next_review_at IS NULL OR next_review_at <= %s)""",
                         (today,)).fetchone()["n"]
         never = c.execute("SELECT COUNT(*) n FROM companies WHERE screened_on IS NULL").fetchone()["n"]
+        nosic = c.execute("SELECT COUNT(*) n FROM companies WHERE active AND sic IS NULL").fetchone()["n"]
     print(f"queue: {due} due now, {never} never screened")
+    print(f"active companies still missing SIC: {nosic}")
 
 
 if __name__ == "__main__":
