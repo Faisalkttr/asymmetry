@@ -1,35 +1,66 @@
-"""Re-derive each adjudicated golden-set company's status and continuity; fail on drift."""
+"""Re-derive each adjudicated golden-set company and fail on drift.
+Compares status, continuity, AND latest revenue/period when an expected value exists.
+Blank expected fields are reported as UNSPECIFIED, never silently skipped."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from datetime import date
+from decimal import Decimal
 from asymx.config import S
-from asymx import store
+from asymx import store, pit
+
+REV_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet")
+
+
+def latest_revenue(cik):
+    sel, _ = pit.facts_asof(S.neon_dsn, cik, date.today().isoformat())
+    best = None
+    for t in REV_TAGS:
+        rows, _ = pit.series(sel, t)
+        for r in rows:
+            if best is None or str(r["period_end"]) > str(best["period_end"]):
+                best = r
+    return best
 
 
 def main():
     with store.conn(S.neon_dsn) as c:
         rows = c.execute("""SELECT cik, ticker, bucket, verdict, expected_status,
-                                   expected_continuity FROM golden_set
-                            WHERE verdict IS NOT NULL""").fetchall()
+                                   expected_continuity, expected_revenue, expected_period_end,
+                                   note FROM golden_set WHERE verdict IS NOT NULL""").fetchall()
         pending = c.execute("SELECT COUNT(*) n FROM golden_set WHERE verdict IS NULL").fetchone()["n"]
     if not rows:
-        print(f"golden_check: no adjudicated rows yet ({pending} awaiting verdicts). Nothing to guard.")
+        print(f"golden_check: no adjudicated rows yet ({pending} awaiting verdicts).")
         return
-    bad = 0
+    bad = unspec = 0
     for r in rows:
         with store.conn(S.neon_dsn) as c:
-            cur_status = c.execute("""SELECT status FROM qualification_log
-                                      WHERE cik=%s ORDER BY id DESC LIMIT 1""", (r["cik"],)).fetchone()
-            cur_cont = c.execute("SELECT reporting_continuity FROM companies WHERE cik=%s",
-                                 (r["cik"],)).fetchone()
-        cs = cur_status["status"] if cur_status else None
-        cc = cur_cont["reporting_continuity"] if cur_cont else None
-        ok_s = (r["expected_status"] in (None, "", cs))
-        ok_c = (r["expected_continuity"] in (None, "", cc))
-        if not (ok_s and ok_c):
+            st = c.execute("""SELECT status FROM qualification_log WHERE cik=%s
+                              ORDER BY id DESC LIMIT 1""", (r["cik"],)).fetchone()
+            cc = c.execute("SELECT reporting_continuity FROM companies WHERE cik=%s",
+                           (r["cik"],)).fetchone()
+        cs = st["status"] if st else None
+        ccv = cc["reporting_continuity"] if cc else None
+        probs = []
+        if r["expected_status"] not in (None, "") and r["expected_status"] != cs:
+            probs.append(f"status {cs} != expected {r['expected_status']}")
+        if r["expected_continuity"] not in (None, "") and r["expected_continuity"] != ccv:
+            probs.append(f"continuity {ccv} != expected {r['expected_continuity']}")
+        if r["expected_revenue"] is not None:
+            rev = latest_revenue(r["cik"])
+            if rev is None:
+                probs.append("no revenue series now")
+            elif Decimal(str(rev["value"])) != Decimal(str(r["expected_revenue"])):
+                probs.append(f"revenue {rev['value']} != expected {r['expected_revenue']}")
+            elif r["expected_period_end"] not in (None, "") and \
+                    str(rev["period_end"]) != str(r["expected_period_end"]):
+                probs.append(f"period {rev['period_end']} != expected {r['expected_period_end']}")
+        else:
+            unspec += 1
+        if probs:
             bad += 1
-            print(f"DRIFT {r['ticker']} [{r['bucket']}]: status {cs} (expected {r['expected_status']}), "
-                  f"continuity {cc} (expected {r['expected_continuity']})")
-    print(f"golden_check: {len(rows)} adjudicated, {bad} drifted, {pending} pending")
+            print(f"DRIFT {r['ticker']} [{r['bucket']}]: " + "; ".join(probs))
+    print(f"golden_check: {len(rows)} adjudicated, {bad} drifted, {unspec} with unspecified revenue")
     if bad:
         raise SystemExit(1)
 
