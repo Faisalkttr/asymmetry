@@ -3,9 +3,6 @@ name: daily
 on:
   workflow_dispatch:
   schedule:
-    # Backup trigger only. Primary is cron-job.org -> workflow_dispatch.
-    # 03:30 UTC Tue-Sat = 06:30 Qatar, after US close and after the midnight-UTC
-    # Twelve Data quota reset.
     - cron: "30 3 * * 2-6"
 
 jobs:
@@ -18,7 +15,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python jobs/daily.py
       - run: python -u jobs/daily.py
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
@@ -27,9 +23,9 @@ jobs:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TIINGO_TOKEN: ${{ secrets.TIINGO_TOKEN }}
           PRICE_BUDGET: ${{ vars.PRICE_BUDGET }}
+          CANDIDATE_SCAN_CAP: ${{ vars.CANDIDATE_SCAN_CAP }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OR_FREE_MODEL: ${{ vars.OR_FREE_MODEL }}
-          CANDIDATE_SCAN_CAP: ${{ vars.CANDIDATE_SCAN_CAP }}
