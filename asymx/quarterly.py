@@ -3,8 +3,12 @@
 SEC companyfacts fy/fp describe the FILING's period focus, not each fact's period:
 a Q1 10-Q carries the current quarter AND the prior-year comparative under the same
 (fy, fp). Grouping by (fy, fp) collides two periods and, first-wins, substitutes last
-year's numbers. We group by (period_start, period_end), derive fiscal labels from the
-containing annual period, and derive missing quarters only within one fiscal year.
+year's numbers. We group by (period_start, period_end) and build fiscal-year frames
+from the YTD ladder (Q1 / H1 / 9M / FY sharing one start), so the current in-progress
+year works before its 10-K exists.
+
+Periods whose duration fits no fiscal class (e.g. 5-day predecessor stubs) are NOT
+quarters and are excluded here; asymx.pit.period_anomalies surfaces them separately.
 """
 from datetime import date, timedelta
 
@@ -49,11 +53,9 @@ def _obs(cf):
     return list(best.values())
 
 
-def _derive(total, prior, label):
-    return dict(value=total["val"] - prior["val"],
-                start=(_pd(prior["end"]) + timedelta(days=1)).isoformat(),
-                end=total["end"], source=f"derived_{label}",
-                accn=total.get("accn"), filed=total.get("filed"))
+def _slot(o, source):
+    return dict(value=o["val"], start=o["start"], end=o["end"], source=source,
+                accn=o.get("accn"), filed=o.get("filed"))
 
 
 def quarterly_series(cf):
@@ -68,41 +70,58 @@ def quarterly_series(cf):
     per = {}
     for o in sorted(obs, key=lambda o: 0 if o["tag"] == primary else 1):
         per.setdefault((o["start"], o["end"]), o)
+    allp = list(per.values())
 
-    annuals = sorted([o for o in per.values() if o["cls"] == "annual"], key=lambda o: o["start"])
-    out, used = [], set()
-    for A in annuals:
-        fy = _pd(A["end"]).year
-        inside = sorted([o for o in per.values()
-                         if o["cls"] == "quarter" and A["start"] <= o["start"]
-                         and o["end"] <= A["end"] and (o["start"], o["end"]) not in used],
-                        key=lambda o: o["start"])
-        h1 = next((o for o in per.values() if o["cls"] == "half"
-                   and o["start"] == A["start"] and o["end"] <= A["end"]), None)
-        n9 = next((o for o in per.values() if o["cls"] == "ninemo"
-                   and o["start"] == A["start"] and o["end"] <= A["end"]), None)
-        slots = {}
-        for i, q in enumerate(inside[:4]):
-            slots[i + 1] = dict(value=q["val"], start=q["start"], end=q["end"],
-                                source="reported", accn=q["accn"], filed=q["filed"])
-            used.add((q["start"], q["end"]))
-        if 2 not in slots and slots.get(1) and h1:
-            slots[2] = _derive(h1, slots[1], "Q2")
-        if 3 not in slots and h1 and n9:
-            slots[3] = _derive(n9, h1, "Q3")
-        if 4 not in slots and n9:
-            slots[4] = _derive(A, n9, "Q4")
+    by_start = {}
+    for o in allp:
+        by_start.setdefault(o["start"], []).append(o)
+
+    out, consumed = [], set()
+    for S in sorted(by_start):
+        g = by_start[S]
+        q1 = next((o for o in g if o["cls"] == "quarter"), None)
+        half = next((o for o in g if o["cls"] == "half"), None)
+        n9 = next((o for o in g if o["cls"] == "ninemo"), None)
+        ann = next((o for o in g if o["cls"] == "annual"), None)
+        anchors = {1: q1, 2: half, 3: n9, 4: ann}
+        if not q1 or not any(anchors[n] for n in (2, 3, 4)):
+            continue                      # lone quarter: ordinal unknown -> orphan below
+        ends = [o["end"] for o in anchors.values() if o]
+        fy = _pd(ann["end"]).year if ann else _pd(max(ends)).year
+        slots = {1: _slot(q1, "reported")}
+        consumed.add((q1["start"], q1["end"]))
+        for n in (2, 3, 4):
+            anchor, prevA = anchors[n], anchors[n - 1]
+            if not anchor:
+                continue
+            rep = None
+            if slots.get(n - 1):
+                want = (_pd(slots[n - 1]["end"]) + timedelta(days=1)).isoformat()
+                rep = next((o for o in allp
+                            if o["cls"] == "quarter" and o["start"] == want
+                            and o["end"] == anchor["end"]
+                            and (o["start"], o["end"]) not in consumed), None)
+            if rep:
+                slots[n] = _slot(rep, "reported")
+                consumed.add((rep["start"], rep["end"]))
+            elif prevA and _pd(anchor["end"]) > _pd(prevA["end"]):
+                slots[n] = dict(value=anchor["val"] - prevA["val"],
+                                start=(_pd(prevA["end"]) + timedelta(days=1)).isoformat(),
+                                end=anchor["end"], source=f"derived_Q{n}",
+                                accn=anchor.get("accn"), filed=anchor.get("filed"))
         for n in sorted(slots):
             s = slots[n]
             out.append(dict(fiscal_year=fy, fiscal_quarter=f"Q{n}", value=s["value"],
                             period_start=s["start"], period_end=s["end"], source=s["source"],
                             accession=s.get("accn"), filed=s.get("filed"), tag=primary))
-    for o in sorted(per.values(), key=lambda o: o["start"]):
-        if o["cls"] == "quarter" and (o["start"], o["end"]) not in used:
+
+    for o in sorted(allp, key=lambda o: o["start"]):
+        if o["cls"] == "quarter" and (o["start"], o["end"]) not in consumed:
+            consumed.add((o["start"], o["end"]))
             out.append(dict(fiscal_year=_pd(o["end"]).year, fiscal_quarter=None,
                             value=o["val"], period_start=o["start"], period_end=o["end"],
-                            source="reported_orphan", accession=o["accn"],
-                            filed=o["filed"], tag=o["tag"]))
+                            source="reported_orphan", accession=o.get("accn"),
+                            filed=o.get("filed"), tag=o["tag"]))
     out.sort(key=lambda r: (r["period_start"], r["period_end"]))
     return out
 
