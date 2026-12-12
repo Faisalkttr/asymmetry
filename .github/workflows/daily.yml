@@ -31,3 +31,4 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OR_FREE_MODEL: ${{ vars.OR_FREE_MODEL }}
+          CANDIDATE_SCAN_CAP: ${{ vars.CANDIDATE_SCAN_CAP }}
