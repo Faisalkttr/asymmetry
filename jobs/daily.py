@@ -1,6 +1,6 @@
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone
 from asymx.config import S
 from asymx import store, universe
 from asymx.ingest.sec import SEC, facts_rows
@@ -9,26 +9,34 @@ from asymx.ingest.fred import SERIES, fetch_vintage
 
 EMPTY_B = ([], [], None, {})
 EMPTY_C = ([], [], None, {})
+SCAN_CAP = int(os.environ.get("CANDIDATE_SCAN_CAP", "1000"))
+
 
 def _median(xs):
     xs = sorted(xs); n = len(xs)
     return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
 
+
 def main():
     today = date.today()
     sec = SEC(S.sec_ua)
 
-    # ---- 1) SEC daily index ----
-    idx_rows = []
-    for back in range(0, 6):
+    # ---- 1) SEC daily index — instrumented walk-back ----
+    idx_rows, probes, idx_date, idx_status = [], [], None, "NOT_PUBLISHED"
+    for back in range(0, 10):
         d = today - timedelta(days=back)
         if d.weekday() >= 5:
             continue
-        try:
-            idx_rows = sec.daily_index(d)
+        rows, info = sec.probe_index(d)
+        probes.append(info)
+        print(f"index {d} -> {info['status_category']} "
+              f"http={info['http_status']} bytes={info['response_bytes']} "
+              f"parsed={info['parsed_count']} {info['duration_ms']}ms "
+              f"{info['error_detail'][:80]}")
+        if info["status_category"] == "SUCCESS":
+            idx_rows, idx_date, idx_status = rows, d, "SUCCESS"
             break
-        except Exception:
-            continue
+        idx_status = info["status_category"]
 
     with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
@@ -37,6 +45,7 @@ def main():
                              WHERE NOT active ORDER BY ticker""").fetchall()
 
     mine = [r for r in idx_rows if r["cik"] in known]
+    inserted = 0
     if mine:
         with store.conn(S.neon_dsn) as c:
             with c.cursor() as cur:
@@ -45,10 +54,22 @@ def main():
                        VALUES(%s,%s,%s,%s,%s) ON CONFLICT(accession) DO NOTHING""",
                     [(r["path"].split("/")[-1].replace(".txt", ""), r["cik"], r["form"],
                       r["filed"], "https://www.sec.gov/Archives/" + r["path"]) for r in mine])
+                inserted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else len(mine)
             c.commit()
     new_filing_ciks = {r["cik"] for r in mine if r["form"] in ("10-K", "10-Q")}
-    if not idx_rows:
-        print("no recent SEC index found (will retry next run)")
+
+    with store.conn(S.neon_dsn) as c:
+        with c.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO index_probe_log(run_on,attempted_date,url,http_status,
+                     content_type,response_bytes,duration_ms,status_category,parsed_count,
+                     inserted_count,error_detail)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                [(today, p["attempted_date"], p["url"], p["http_status"], p["content_type"],
+                  p["response_bytes"], p["duration_ms"], p["status_category"],
+                  p["parsed_count"], inserted if p["status_category"] == "SUCCESS" else 0,
+                  p["error_detail"]) for p in probes])
+        c.commit()
 
     # ---- 2) active-universe maintenance ----
     refresh = active[today.toordinal() % 2::2]
@@ -86,31 +107,30 @@ def main():
                     cik=r["cik"], as_of=today.isoformat(), status="INELIGIBLE",
                     reason_code="FELL_BELOW_RETENTION_FLOOR", stage="retention"))
 
-    # ---- 3) Stages A and B — SEC only. BOTH short-circuit before any price credit. ----
+    # ---- 3) Stages A and B — SEC only, both short-circuit before price credits ----
     pass1 = []
-    for r in cands[:600]:
+    for r in cands[:SCAN_CAP]:
         try:
             sub = sec.submissions(r["cik"])
             sic = sub.get("sic") or r["sic"]
             a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
             if a[2]:
-                universe.persist(S.neon_dsn, universe.assemble(
-                    r["cik"], today, a, EMPTY_B, EMPTY_C))
+                universe.persist(S.neon_dsn, universe.assemble(r["cik"], today, a, EMPTY_B, EMPTY_C))
                 continue
             cf = sec.companyfacts(r["cik"])
             b = universe.stage_b(cf, today)
             if b[2]:
-                universe.persist(S.neon_dsn, universe.assemble(
-                    r["cik"], today, a, b, EMPTY_C))
+                universe.persist(S.neon_dsn, universe.assemble(r["cik"], today, a, b, EMPTY_C))
                 continue
             pass1.append((r, a, b, cf))
         except Exception as e:
             print(f"stage A/B skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
             continue
 
-    # ---- 4) Stage C — only A+B-eligible candidates reach the price feed ----
+    # ---- 4) Stage C — paced at 8/min globally ----
     n_active = len(active)
     budget = max(S.price_budget - len(refresh_tickers), 0)
+    print(f"stage C: {len(pass1)} eligible, budget {budget}, scan cap {SCAN_CAP}")
     for (r, a, b, cf) in pass1[:budget]:
         try:
             rows, vend, prov, meta = universe.resolve_prices(r["ticker"])
@@ -133,7 +153,7 @@ def main():
         if n_active >= S.universe_size:
             break
 
-    # ---- 5) facts refresh for active companies with new periodic filings ----
+    # ---- 5) facts refresh ----
     fact_rows = []
     for r in active:
         if r["cik"] in new_filing_ciks:
@@ -144,11 +164,13 @@ def main():
     if fact_rows:
         store.insert_facts(S.neon_dsn, fact_rows)
 
-    # ---- 6) diagnostics first — always printed ----
-    print(store.counts(S.neon_dsn))
-    print(universe.coverage_report(S.neon_dsn, today))
+    # ---- 6) diagnostics + pipeline status ----
+    counts = store.counts(S.neon_dsn)
+    report = universe.coverage_report(S.neon_dsn, today)
+    print(counts)
+    print(report)
 
-    # ---- 7) macro — best effort, can never fail the run ----
+    # ---- 7) macro — best effort ----
     macro_rows, notes = [], []
     for sid in SERIES:
         try:
@@ -177,7 +199,29 @@ def main():
                 c.commit()
         except Exception as e:
             print("macro store skipped:", type(e).__name__, str(e)[:120])
-    print(f"macro: {len(macro_rows)} rows | " + ("; ".join(notes[:6]) if notes else "clean"))
+    print(f"macro: {len(macro_rows)} rows | " + ("; ".join(notes[:4]) if notes else "clean"))
+
+    with store.conn(S.neon_dsn) as c:
+        obs = c.execute("SELECT MAX(filed) d FROM filings").fetchone()["d"]
+        c.execute("""INSERT INTO pipeline_status(id,last_success_at,latest_index_date,
+                       latest_filing_observed,latest_filing_inserted,index_status,
+                       universe,facts,filings,notes)
+                     VALUES(1,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     ON CONFLICT (id) DO UPDATE SET
+                       last_success_at=EXCLUDED.last_success_at,
+                       latest_index_date=COALESCE(EXCLUDED.latest_index_date,
+                                                  pipeline_status.latest_index_date),
+                       latest_filing_observed=EXCLUDED.latest_filing_observed,
+                       latest_filing_inserted=EXCLUDED.latest_filing_inserted,
+                       index_status=EXCLUDED.index_status,
+                       universe=EXCLUDED.universe, facts=EXCLUDED.facts,
+                       filings=EXCLUDED.filings, notes=EXCLUDED.notes""",
+                  (datetime.now(timezone.utc), idx_date,
+                   max((r["filed"] for r in idx_rows), default=None), obs, idx_status,
+                   counts.get("universe"), counts.get("facts"), counts.get("filings"),
+                   "; ".join(notes[:4])))
+        c.commit()
+
 
 if __name__ == "__main__":
     main()
