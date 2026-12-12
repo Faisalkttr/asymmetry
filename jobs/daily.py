@@ -38,16 +38,14 @@ def _write_quarterly(dsn, cik, series):
             for s in series if s.get("fiscal_quarter")]
     if not rows:
         return 0
+    years = sorted({r[1] for r in rows})
     with store.conn(dsn) as c:
+        c.execute("DELETE FROM quarterly_revenue WHERE cik=%s AND fiscal_year = ANY(%s)",
+                  (cik, years))
         with c.cursor() as cur:
             cur.executemany("""INSERT INTO quarterly_revenue(cik,fiscal_year,fiscal_quarter,
                                  revenue,period_start,period_end,accession,filed,source)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                               ON CONFLICT (cik,fiscal_year,fiscal_quarter) DO UPDATE
-                               SET revenue=EXCLUDED.revenue, period_start=EXCLUDED.period_start,
-                                   period_end=EXCLUDED.period_end, accession=EXCLUDED.accession,
-                                   filed=EXCLUDED.filed, source=EXCLUDED.source, updated_at=now()""",
-                            rows)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
         c.commit()
     return len(rows)
 
