@@ -15,4 +15,3 @@ jobs:
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
           SEC_UA: ${{ secrets.SEC_UA }}
-          SIC_BACKFILL_CAP: ${{ vars.SIC_BACKFILL_CAP }}
