@@ -8,8 +8,7 @@ def init_schema(dsn, path="sql/schema.sql"):
     with open(path) as f:
         sql = f.read()
     with conn(dsn) as c:
-        c.execute(sql)
-        c.commit()
+        c.execute(sql); c.commit()
 
 def upsert_company(dsn, cik, ticker, name, sic, exchange, active=False):
     with conn(dsn) as c:
@@ -23,6 +22,18 @@ def upsert_company(dsn, cik, ticker, name, sic, exchange, active=False):
 def set_active(dsn, cik, active=True):
     with conn(dsn) as c:
         c.execute("UPDATE companies SET active=%s WHERE cik=%s", (active, cik))
+        c.commit()
+
+def set_screen(dsn, cik, status, review_days, on_date):
+    """Record the verdict and when this company may next be re-examined.
+    Without this, permanent rejects sit at the front of the alphabetical scan
+    forever and the universe stalls."""
+    with conn(dsn) as c:
+        c.execute("""UPDATE companies
+                     SET screen_status=%s, screened_on=%s,
+                         next_review_at=%s + (%s || ' days')::interval
+                     WHERE cik=%s""",
+                  (status, on_date, on_date, int(review_days), cik))
         c.commit()
 
 def insert_facts(dsn, rows):
