@@ -1,0 +1,18 @@
+name: backfill_sic
+on:
+  workflow_dispatch:
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/backfill_sic.py
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+          SEC_UA: ${{ secrets.SEC_UA }}
+          SIC_BACKFILL_CAP: ${{ vars.SIC_BACKFILL_CAP }}
