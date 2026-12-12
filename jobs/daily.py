@@ -1,11 +1,15 @@
-import os, sys
+import os, sys, uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date, timedelta, datetime, timezone
 from asymx.config import S
-from asymx import store, universe
-from asymx.ingest.sec import SEC, facts_rows
+from asymx import store, universe, facts_store
+from asymx.ingest.sec import SEC, facts_rows, raw_fact_rows
 from asymx.ingest.prices import twelvedata_eod
 from asymx.ingest.fred import SERIES, fetch_vintage
+
+RUN_ID = uuid.uuid4().hex[:12]
+EMPTY_B = ([], [], None, {})
+EMPTY_C = ([], [], None, {})
 
 
 def _env_int(name, default):
@@ -13,8 +17,6 @@ def _env_int(name, default):
     return int(v) if v else default
 
 
-EMPTY_B = ([], [], None, {})
-EMPTY_C = ([], [], None, {})
 SCAN_CAP = _env_int("CANDIDATE_SCAN_CAP", 1000)
 
 
@@ -29,9 +31,40 @@ def _screen(dsn, res, today):
                      universe.review_days(res.status, res.reason_code), today)
 
 
+def _write_quarterly(dsn, cik, series):
+    rows = [(cik, s["fiscal_year"], s["fiscal_quarter"], s["value"],
+             s["period_start"], s["period_end"], s.get("accession"),
+             s.get("filed"), s.get("source"))
+            for s in series if s.get("fiscal_quarter")]
+    if not rows:
+        return 0
+    with store.conn(dsn) as c:
+        with c.cursor() as cur:
+            cur.executemany("""INSERT INTO quarterly_revenue(cik,fiscal_year,fiscal_quarter,
+                                 revenue,period_start,period_end,accession,filed,source)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                               ON CONFLICT (cik,fiscal_year,fiscal_quarter) DO UPDATE
+                               SET revenue=EXCLUDED.revenue, period_start=EXCLUDED.period_start,
+                                   period_end=EXCLUDED.period_end, accession=EXCLUDED.accession,
+                                   filed=EXCLUDED.filed, source=EXCLUDED.source, updated_at=now()""",
+                            rows)
+        c.commit()
+    return len(rows)
+
+
+def _ingest_facts(dsn, sec, cik, ticker, cf, today):
+    """facts_raw is the source of truth. Legacy `facts` is a TEMPORARY dual-write
+    until the Streamlit read path is cut over; remove insert_facts after that."""
+    payload = raw_fact_rows(cik, cf)
+    rec = facts_store.ingest_company(dsn, cik, ticker, payload, f"daily-{today}-{RUN_ID}")
+    store.insert_facts(dsn, facts_rows(cik, cf))   # TEMPORARY
+    return rec
+
+
 def main():
     today = date.today()
     sec = SEC(S.sec_ua)
+    print(f"daily run {RUN_ID}")
 
     # ---- 1) SEC daily index — instrumented, multi-filename ----
     idx_rows, probes, idx_date, idx_status = [], [], None, "NOT_PUBLISHED"
@@ -119,8 +152,7 @@ def main():
 
     # ---- 3) candidate queue: never-screened first, then due rechecks ----
     n_active = len(active)
-    at_target = n_active >= S.universe_size
-    if at_target:
+    if n_active >= S.universe_size:
         print(f"universe at target ({n_active}/{S.universe_size}) — maintenance only")
         cands = []
     else:
@@ -170,7 +202,8 @@ def main():
             _screen(S.neon_dsn, res, today)
             if res.qualified:
                 store.set_active(S.neon_dsn, r["cik"], True)
-                store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
+                _ingest_facts(S.neon_dsn, sec, r["cik"], r["ticker"], cf, today)
+                _write_quarterly(S.neon_dsn, r["cik"], b[3]["series"])
                 with store.conn(S.neon_dsn) as c:
                     c.execute("""UPDATE companies SET reporting_continuity=%s,
                                  operating_start_q=%s, security_class=%s, sic=%s
@@ -186,16 +219,19 @@ def main():
         if n_active >= S.universe_size:
             break
 
-    # ---- 5) facts refresh ----
-    fact_rows = []
+    # ---- 5) facts + quarterly refresh for active companies with new periodic filings ----
     for r in active:
         if r["cik"] in new_filing_ciks:
             try:
-                fact_rows += facts_rows(r["cik"], sec.companyfacts(r["cik"]))
+                cf = sec.companyfacts(r["cik"])
+                rec = _ingest_facts(S.neon_dsn, sec, r["cik"], r["ticker"], cf, today)
+                series = universe.quarterly.quarterly_series(cf)
+                _write_quarterly(S.neon_dsn, r["cik"], series)
+                print(f"facts+quarterly refreshed {r['ticker']}: "
+                      f"src={rec['source_count']} ins={rec['inserted_count']} "
+                      f"dedup={rec['dedup_exact_count']} reconciled={rec['reconciled']}")
             except Exception as e:
-                print(f"facts refresh skipped {r['ticker']}: {type(e).__name__}")
-    if fact_rows:
-        store.insert_facts(S.neon_dsn, fact_rows)
+                print(f"facts refresh skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
 
     # ---- 6) diagnostics ----
     counts = store.counts(S.neon_dsn)
@@ -207,8 +243,10 @@ def main():
                       (today,)).fetchone()["n"]
         nev = c.execute("SELECT COUNT(*) n FROM companies WHERE screened_on IS NULL").fetchone()["n"]
         nosic = c.execute("SELECT COUNT(*) n FROM companies WHERE active AND sic IS NULL").fetchone()["n"]
+        nqr = c.execute("SELECT COUNT(*) n FROM quarterly_revenue").fetchone()["n"]
     print(f"queue: {q} due now, {nev} never screened")
     print(f"active companies still missing SIC: {nosic}")
+    print(f"quarterly_revenue rows: {nqr:,}")
 
     # ---- 7) macro — best effort ----
     macro_rows, notes = [], []
