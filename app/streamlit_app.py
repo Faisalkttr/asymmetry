@@ -388,7 +388,7 @@ def funnel_metrics(rows):
 
 
 H, F, QUALS, LIVE = boot()
-M = funnel_metrics QUALS if False else funnel_metrics(QUALS)
+M = funnel_metrics(QUALS)
 
 st.markdown(
     '<div class="brand"><h1>◮ ASYM<em>-X</em></h1>'
