@@ -5,9 +5,15 @@ from asymx.config import S
 from asymx import store, universe
 from asymx.ingest.sec import SEC
 
+
+def _env_int(name, default):
+    v = (os.environ.get(name) or "").strip()
+    return int(v) if v else default
+
+
 EMPTY_B = ([], [], None, {})
 EMPTY_C = ([], [], None, {})
-PRICE_COMPANY_CAP = int(os.environ.get("REQUALIFY_PRICE_CAP", "200"))
+PRICE_COMPANY_CAP = _env_int("REQUALIFY_PRICE_CAP", 200)
 
 
 def _screen(dsn, res, today):
