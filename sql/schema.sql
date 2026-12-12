@@ -1,93 +1,155 @@
--- ASYM-X complete schema
--- Run once in Neon SQL Editor. Safe to re-run (IF NOT EXISTS).
+-- ASYM-X schema — SINGLE OWNER OF STRUCTURE.
+-- The Streamlit app and all jobs perform NO DDL. Apply with store.init_schema()
+-- or manually in Neon. Every statement is idempotent (IF NOT EXISTS / OR REPLACE).
 
-CREATE EXTENSION IF NOT EXISTS vector;
+-- ---------- registry ----------
+CREATE TABLE IF NOT EXISTS companies(
+  cik TEXT PRIMARY KEY,
+  ticker TEXT, name TEXT, sic TEXT, exchange TEXT,
+  active BOOLEAN DEFAULT FALSE,
+  reporting_continuity TEXT,
+  operating_start_q TEXT,
+  security_class TEXT,
+  screen_status TEXT,
+  screened_on DATE,
+  next_review_at DATE);
+CREATE INDEX IF NOT EXISTS companies_screen_queue
+  ON companies(active, next_review_at, ticker);
+CREATE INDEX IF NOT EXISTS companies_ticker ON companies(ticker);
 
-CREATE TABLE IF NOT EXISTS companies (
-  cik TEXT PRIMARY KEY, ticker TEXT, name TEXT, sic TEXT, exchange TEXT,
-  pipeline TEXT DEFAULT 'core', active BOOLEAN DEFAULT TRUE,
-  added_at TIMESTAMPTZ DEFAULT now(),
-  reporting_continuity TEXT, operating_start_q TEXT, security_class TEXT);
-
-CREATE TABLE IF NOT EXISTS facts (
-  id BIGSERIAL PRIMARY KEY, cik TEXT REFERENCES companies,
+-- ---------- legacy lossy facts (forensic; app read path until cutover) ----------
+CREATE TABLE IF NOT EXISTS facts(
+  id BIGSERIAL PRIMARY KEY,
+  cik TEXT REFERENCES companies(cik),
   tag TEXT, val NUMERIC, unit TEXT,
   period_start DATE, period_end DATE, fy INT, fp TEXT, form TEXT,
-  accession TEXT, filed DATE, source_url TEXT, retrieved_at TIMESTAMPTZ DEFAULT now(),
+  accession TEXT, filed DATE, source_url TEXT,
+  retrieved_at TIMESTAMPTZ DEFAULT now(),
   kind TEXT CHECK (kind IN ('reported','estimated','ai_extracted')),
   confidence REAL, passage TEXT,
   UNIQUE (cik, tag, period_end, fp, accession));
 
-CREATE TABLE IF NOT EXISTS filings (
-  accession TEXT PRIMARY KEY, cik TEXT, form TEXT, filed DATE,
-  primary_doc TEXT, r2_key TEXT, url TEXT, processed BOOLEAN DEFAULT FALSE);
+-- ---------- raw facts: append-only, surrogate key, value EXCLUDED from identity ----------
+CREATE TABLE IF NOT EXISTS facts_raw(
+  raw_fact_id BIGSERIAL PRIMARY KEY,
+  cik TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  accession TEXT, taxonomy TEXT, tag TEXT NOT NULL, unit TEXT,
+  period_start DATE, period_end DATE, fy INT, fp TEXT, form TEXT, frame TEXT,
+  dimension_key TEXT NOT NULL DEFAULT '',
+  decimals INT, value NUMERIC, filed_at DATE, source_url TEXT,
+  source_context_hash TEXT NOT NULL,
+  ingested_at TIMESTAMPTZ DEFAULT now(),
+  run_id TEXT);
+CREATE INDEX IF NOT EXISTS fr_hash ON facts_raw(source_context_hash);
+CREATE INDEX IF NOT EXISTS fr_econ ON facts_raw(cik, tag, unit, period_end);
+CREATE INDEX IF NOT EXISTS fr_pit  ON facts_raw(cik, filed_at);
 
-CREATE TABLE IF NOT EXISTS change_events (
-  id BIGSERIAL PRIMARY KEY, cik TEXT, detected_on DATE,
-  kind TEXT, from_stage TEXT, to_stage TEXT, detail TEXT,
-  accession TEXT, passage TEXT, method TEXT CHECK (method IN ('deterministic','llm')),
-  confidence REAL);
+CREATE TABLE IF NOT EXISTS fact_conflicts(
+  id BIGSERIAL PRIMARY KEY,
+  source_context_hash TEXT, cik TEXT, tag TEXT, accession TEXT,
+  existing_value NUMERIC, incoming_value NUMERIC, filed_at DATE,
+  resolution TEXT DEFAULT 'UNRESOLVED', run_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT now());
 
-CREATE TABLE IF NOT EXISTS claims (
-  id BIGSERIAL PRIMARY KEY, run_id TEXT, cik TEXT, agent TEXT,
-  statement TEXT, evidence_class TEXT CHECK (evidence_class IN
-    ('directly_reported','derived','management_claim','third_party',
-     'analyst_estimate','ai_inference','unsupported')),
-  source_url TEXT, passage TEXT, material BOOLEAN DEFAULT TRUE);
+CREATE TABLE IF NOT EXISTS fact_ingest_log(
+  id BIGSERIAL PRIMARY KEY,
+  run_id TEXT, cik TEXT, ticker TEXT, source_kind TEXT,
+  source_count INT, inserted_count INT, dedup_exact_count INT,
+  conflict_count INT, skipped_count INT, reconciled BOOLEAN,
+  note TEXT, created_at TIMESTAMPTZ DEFAULT now());
 
-CREATE TABLE IF NOT EXISTS scores (
-  cik TEXT, asof DATE, factors JSONB, raw NUMERIC, capped NUMERIC,
-  ar NUMERIC, ev NUMERIC, caps_applied JSONB, band TEXT,
-  PRIMARY KEY (cik, asof));
+-- Normalized CURRENT-STATE selection layer. NOT point-in-time (see asymx/pit.py).
+CREATE OR REPLACE VIEW facts_normalized AS
+SELECT DISTINCT ON (
+    cik, taxonomy, tag, unit,
+    COALESCE(period_start, DATE '0001-01-01'), period_end, dimension_key)
+  raw_fact_id, cik, taxonomy, tag, unit, period_start, period_end,
+  fy, fp, form, frame, dimension_key, value, filed_at, accession, source_kind
+FROM facts_raw
+ORDER BY cik, taxonomy, tag, unit,
+         COALESCE(period_start, DATE '0001-01-01'), period_end, dimension_key,
+         filed_at DESC NULLS LAST, accession DESC NULLS LAST, raw_fact_id DESC;
 
-CREATE TABLE IF NOT EXISTS decisions (
-  run_id TEXT PRIMARY KEY, cik TEXT, decided_on DATE,
-  decision TEXT CHECK (decision IN
-    ('REJECT','MONITOR','RESEARCH','PRIORITY_RESEARCH','THESIS_DETERIORATING','NO_RANK')),
-  dossier_md TEXT, invalidation TEXT, unresolved JSONB);
+-- ---------- derived quarterly series (written by daily) ----------
+CREATE TABLE IF NOT EXISTS quarterly_revenue(
+  cik TEXT NOT NULL, fiscal_year INT NOT NULL, fiscal_quarter TEXT NOT NULL,
+  revenue NUMERIC, period_start DATE, period_end DATE,
+  accession TEXT, filed DATE, source TEXT,
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (cik, fiscal_year, fiscal_quarter));
 
-CREATE TABLE IF NOT EXISTS predictions (
-  id BIGSERIAL PRIMARY KEY, cik TEXT, made_on DATE, horizon_months INT,
-  p_success NUMERIC, p_permanent_loss NUMERIC, scenario_json JSONB,
-  selected BOOLEAN, resolved BOOLEAN DEFAULT FALSE, outcome INT);
-
-CREATE TABLE IF NOT EXISTS llm_budget (
-  day DATE, provider TEXT, calls INT DEFAULT 0, tokens INT DEFAULT 0,
-  PRIMARY KEY (day, provider));
-
-CREATE TABLE IF NOT EXISTS section_embeddings (
-  cik TEXT, accession TEXT, section TEXT, embedding vector(384),
-  PRIMARY KEY (cik, accession, section));
+-- ---------- filings / prices / macro ----------
+CREATE TABLE IF NOT EXISTS filings(
+  accession TEXT PRIMARY KEY,
+  cik TEXT, form TEXT, filed DATE, url TEXT);
+CREATE INDEX IF NOT EXISTS filings_cik_filed ON filings(cik, filed);
 
 CREATE TABLE IF NOT EXISTS prices(
-  cik TEXT, trade_date DATE, close NUMERIC, volume NUMERIC,
+  cik TEXT NOT NULL, trade_date DATE NOT NULL,
+  close DOUBLE PRECISION, volume DOUBLE PRECISION,
   PRIMARY KEY (cik, trade_date));
 
 CREATE TABLE IF NOT EXISTS macro(
-  series TEXT, asof DATE, obs_date DATE, val NUMERIC,
+  series TEXT NOT NULL, asof DATE NOT NULL, obs_date DATE NOT NULL,
+  val NUMERIC,
   PRIMARY KEY (series, asof, obs_date));
 
+-- ---------- qualification ----------
 CREATE TABLE IF NOT EXISTS qualification_log(
-  id BIGSERIAL PRIMARY KEY, cik TEXT, as_of DATE, policy_version TEXT,
+  id BIGSERIAL PRIMARY KEY,
+  cik TEXT, as_of DATE, policy_version TEXT,
   status TEXT, reason_code TEXT, stage TEXT, retryable BOOLEAN,
-  filters JSONB, warnings JSONB, data_quality_score NUMERIC,
+  filters JSONB, warnings JSONB, data_quality_score REAL,
   reviewed_at TIMESTAMPTZ DEFAULT now());
-CREATE INDEX IF NOT EXISTS ql_cik ON qualification_log(cik, as_of);
+CREATE INDEX IF NOT EXISTS ql_asof ON qualification_log(as_of);
+CREATE INDEX IF NOT EXISTS ql_cik_id ON qualification_log(cik, id DESC);
 
-CREATE TABLE IF NOT EXISTS quarterly_revenue(
-  cik TEXT, fiscal_year INT, fiscal_quarter INT, period_start DATE,
-  period_end DATE, duration_days INT, revenue_value NUMERIC,
-  revenue_concept TEXT, derivation_type TEXT, source_accession TEXT,
-  filed_date DATE, continuity_segment INT, confidence REAL,
-  PRIMARY KEY (cik, fiscal_year, fiscal_quarter));
+-- ---------- pipeline observability ----------
+CREATE TABLE IF NOT EXISTS index_probe_log(
+  id BIGSERIAL PRIMARY KEY,
+  run_on DATE, attempted_date DATE, url TEXT,
+  http_status INT, content_type TEXT, response_bytes INT, duration_ms INT,
+  status_category TEXT, parsed_count INT, inserted_count INT,
+  error_detail TEXT, created_at TIMESTAMPTZ DEFAULT now());
+CREATE INDEX IF NOT EXISTS ipl_run ON index_probe_log(run_on DESC);
 
-CREATE TABLE IF NOT EXISTS journal(
-  id SERIAL PRIMARY KEY, created TIMESTAMPTZ DEFAULT now(),
-  title TEXT NOT NULL, ticker TEXT, stance TEXT, body TEXT);
+CREATE TABLE IF NOT EXISTS pipeline_status(
+  id INT PRIMARY KEY DEFAULT 1,
+  last_success_at TIMESTAMPTZ,
+  latest_index_date DATE, latest_filing_observed DATE, latest_filing_inserted DATE,
+  index_status TEXT, universe INT, facts INT, filings INT, notes TEXT);
 
+-- ---------- golden set ----------
+CREATE TABLE IF NOT EXISTS golden_set(
+  id BIGSERIAL PRIMARY KEY,
+  run_id TEXT, bucket TEXT, cik TEXT, ticker TEXT,
+  evidence_json JSONB,
+  pipeline_status TEXT, pipeline_reason TEXT, continuity TEXT,
+  revenue_tag TEXT, pipeline_revenue NUMERIC, pipeline_period_end DATE,
+  verdict TEXT, expected_status TEXT, expected_continuity TEXT,
+  expected_revenue NUMERIC, expected_period_end DATE,
+  adjudicated_at DATE, note TEXT,
+  created_at TIMESTAMPTZ DEFAULT now());
+CREATE INDEX IF NOT EXISTS gs_cik ON golden_set(cik);
+
+-- ---------- app tables ----------
 CREATE TABLE IF NOT EXISTS watchlist(
-  cik TEXT PRIMARY KEY, ticker TEXT, added TIMESTAMPTZ DEFAULT now());
+  cik TEXT PRIMARY KEY, ticker TEXT, added_at TIMESTAMPTZ DEFAULT now());
 
 CREATE TABLE IF NOT EXISTS views(
-  id SERIAL PRIMARY KEY, name TEXT UNIQUE, payload TEXT,
-  created TIMESTAMPTZ DEFAULT now());
+  name TEXT PRIMARY KEY, payload TEXT, created_at TIMESTAMPTZ DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS journal(
+  id BIGSERIAL PRIMARY KEY,
+  created TIMESTAMPTZ DEFAULT now(),
+  title TEXT, ticker TEXT, stance TEXT, body TEXT);
+
+CREATE TABLE IF NOT EXISTS predictions(
+  id BIGSERIAL PRIMARY KEY,
+  cik TEXT, as_of DATE, p_success REAL, outcome REAL, selected BOOLEAN,
+  created_at TIMESTAMPTZ DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS llm_budget(
+  day DATE, provider TEXT, calls INT DEFAULT 0, tokens BIGINT DEFAULT 0,
+  PRIMARY KEY (day, provider));
