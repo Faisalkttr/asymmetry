@@ -126,11 +126,15 @@ def main():
                 ORDER BY (screened_on IS NULL) DESC, ticker""", (today,)).fetchall()
         print(f"candidate queue: {len(cands)} due (never-screened first)")
 
+    sic_by_cik = {}
     pass1 = []
     for r in cands[:SCAN_CAP]:
         try:
             sub = sec.submissions(r["cik"])
-            sic = sub.get("sic") or r["sic"]
+            raw_sic = sub.get("sic")
+            if raw_sic:
+                sic_by_cik[r["cik"]] = str(raw_sic)
+            sic = raw_sic or r["sic"]
             a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
             if a[2]:
                 _screen(S.neon_dsn, universe.assemble(r["cik"], today, a, EMPTY_B, EMPTY_C), today)
@@ -144,6 +148,10 @@ def main():
         except Exception as e:
             print(f"stage A/B skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
             continue
+
+    if sic_by_cik:
+        n = store.set_sic_many(S.neon_dsn, [(v, k) for k, v in sic_by_cik.items()])
+        print(f"sic refreshed for {n} scanned companies")
 
     # ---- 4) Stage C — paced, only A+B-eligible ----
     budget = max(S.price_budget - len(refresh_tickers), 0)
@@ -159,9 +167,11 @@ def main():
                 store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
                 with store.conn(S.neon_dsn) as c:
                     c.execute("""UPDATE companies SET reporting_continuity=%s,
-                                 operating_start_q=%s, security_class=%s WHERE cik=%s""",
+                                 operating_start_q=%s, security_class=%s, sic=%s
+                                 WHERE cik=%s""",
                               (b[3]["status"], str(b[3]["start"]),
-                               a[0][1].get("value"), r["cik"]))
+                               a[0][1].get("value"),
+                               sic_by_cik.get(r["cik"], r["sic"]), r["cik"]))
                     c.commit()
                 n_active += 1
         except Exception as e:
@@ -190,7 +200,9 @@ def main():
                          WHERE NOT active AND (next_review_at IS NULL OR next_review_at <= %s)""",
                       (today,)).fetchone()["n"]
         nev = c.execute("SELECT COUNT(*) n FROM companies WHERE screened_on IS NULL").fetchone()["n"]
+        nosic = c.execute("SELECT COUNT(*) n FROM companies WHERE active AND sic IS NULL").fetchone()["n"]
     print(f"queue: {q} due now, {nev} never screened")
+    print(f"active companies still missing SIC: {nosic}")
 
     # ---- 7) macro — best effort ----
     macro_rows, notes = [], []
