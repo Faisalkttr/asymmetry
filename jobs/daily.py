@@ -5,7 +5,7 @@ from asymx.config import S
 from asymx import store, universe
 from asymx.ingest.sec import SEC, facts_rows
 from asymx.ingest.prices import twelvedata_eod
-from asymx.ingest.fred import SERIES, fetch_vaccine_placeholder if False else SERIES, fetch_vintage
+from asymx.ingest.fred import SERIES, fetch_vintage
 
 
 def _env_int(name, default):
