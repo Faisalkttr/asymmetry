@@ -4,10 +4,15 @@ from datetime import date
 _PLACEHOLDER_LOCAL = {"you", "your", "placeholder", "todo", "fixme", "changeme", "admin"}
 _PLACEHOLDER_DOMAIN = {"yourdomain.com", "placeholder.com", "changeme.com", "todo.com"}
 
+# SEC publishes several daily index variants. Which ones exist varies by date.
+# company.idx and master.idx share the identical 5-field pipe format.
+INDEX_PATTERNS = ("company.{d}.idx", "master.{d}.idx", "form.{d}.idx")
+
 
 class SEC:
     """Fair-access: <=10 req/s aggregate; self-limit 5 req/s.
     UA must CONTAIN a real (non-placeholder) contact email."""
+
     def __init__(self, user_agent: str):
         m = re.search(r"([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})", user_agent)
         if not m:
@@ -42,15 +47,11 @@ class SEC:
     def companyfacts(self, cik):
         return self._get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json").json()
 
-    def index_url(self, d: date):
+    def index_base(self, d: date):
         q = (d.month - 1) // 3 + 1
-        return (f"https://www.sec.gov/Archives/edgar/daily-index/"
-                f"{d.year}/QTR{q}/master.{d:%Y%m%d}.idx")
+        return f"https://www.sec.gov/Archives/edgar/daily-index/{d.year}/QTR{q}/"
 
-    def probe_index(self, d: date):
-        """Single attempt, fully instrumented, no internal retry.
-        Returns (rows, info) so the caller can log the whole chain per date."""
-        url = self.index_url(d)
+    def _probe_one(self, url, d: date):
         info = {"attempted_date": d.isoformat(), "url": url, "http_status": None,
                 "content_type": None, "response_bytes": 0, "duration_ms": 0,
                 "status_category": "NETWORK_FAILURE", "parsed_count": 0, "error_detail": ""}
@@ -60,7 +61,7 @@ class SEC:
             r = self.s.get(url, timeout=40)
         except Exception as e:
             info["duration_ms"] = int((time.monotonic() - t0) * 1000)
-            info["error_detail"] = f"{type(e).__name__}: {str(e)[:150]}"
+            info["error_detail"] = f"{type(e).__name__}: {str(e)[:120]}"
             self._last = time.monotonic()
             return [], info
         info["duration_ms"] = int((time.monotonic() - t0) * 1000)
@@ -68,16 +69,22 @@ class SEC:
         info["http_status"] = r.status_code
         info["content_type"] = r.headers.get("Content-Type", "")
         info["response_bytes"] = len(r.content or b"")
+        body = (r.text or "")[:200]
+
         if r.status_code in (429, 503):
-            info["status_category"] = "SEC_RATE_LIMITED"
-            info["error_detail"] = (r.text or "")[:150]
-            return [], info
-        if r.status_code in (401, 403):
-            info["status_category"] = "SEC_FORBIDDEN"
-            info["error_detail"] = (r.text or "")[:150]
+            info["status_category"] = "SEC_RATE_LIMITED"; info["error_detail"] = body
             return [], info
         if r.status_code == 404:
             info["status_category"] = "NOT_PUBLISHED"
+            return [], info
+        if r.status_code in (401, 403):
+            # S3 returns AccessDenied for MISSING objects when list is denied.
+            # That is "not published", not "we are blocked".
+            if "AccessDenied" in body or "NoSuchKey" in body:
+                info["status_category"] = "NOT_PUBLISHED"
+            else:
+                info["status_category"] = "SEC_FORBIDDEN"
+            info["error_detail"] = body
             return [], info
         if r.status_code != 200:
             info["status_category"] = "NETWORK_FAILURE"
@@ -89,11 +96,29 @@ class SEC:
                     if len(p := l.split("|")) == 5 and p[0].isdigit()]
         except Exception as e:
             info["status_category"] = "PARSE_FAILURE"
-            info["error_detail"] = f"{type(e).__name__}: {str(e)[:150]}"
+            info["error_detail"] = f"{type(e).__name__}: {str(e)[:120]}"
             return [], info
         info["parsed_count"] = len(rows)
         info["status_category"] = "SUCCESS" if rows else "SUCCESS_NO_RELEVANT_FILINGS"
         return rows, info
+
+    def probe_index(self, d: date):
+        """Try each known index filename. First success wins.
+        Every attempt is recorded so a format change is visible, not silent."""
+        base = self.index_base(d)
+        stamp = f"{d:%Y%m%d}"
+        tried, last = [], None
+        for pattern in INDEX_PATTERNS:
+            fname = pattern.format(d=stamp)
+            rows, info = self._probe_one(base + fname, d)
+            tried.append(f"{fname}={info['http_status']}")
+            last = info
+            if info["status_category"] in ("SUCCESS", "SUCCESS_NO_RELEVANT_FILINGS"):
+                info["error_detail"] = "tried " + ", ".join(tried)
+                return rows, info
+        last["error_detail"] = ("tried " + ", ".join(tried) + " | " +
+                                (last.get("error_detail") or ""))[:200]
+        return [], last
 
     def daily_index(self, d: date):
         rows, _ = self.probe_index(d)
