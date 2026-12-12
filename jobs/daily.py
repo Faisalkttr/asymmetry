@@ -2,7 +2,7 @@ import os, sys, uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date, timedelta, datetime, timezone
 from asymx.config import S
-from asymx import store, universe, facts_store
+from asymx import store, universe, facts_store, quarterly
 from asymx.ingest.sec import SEC, facts_rows, raw_fact_rows
 from asymx.ingest.prices import twelvedata_eod
 from asymx.ingest.fred import SERIES, fetch_vintage
@@ -225,7 +225,7 @@ def main():
             try:
                 cf = sec.companyfacts(r["cik"])
                 rec = _ingest_facts(S.neon_dsn, sec, r["cik"], r["ticker"], cf, today)
-                series = universe.quarterly.quarterly_series(cf)
+                series = quarterly.quarterly_series(cf)
                 _write_quarterly(S.neon_dsn, r["cik"], series)
                 print(f"facts+quarterly refreshed {r['ticker']}: "
                       f"src={rec['source_count']} ins={rec['inserted_count']} "
