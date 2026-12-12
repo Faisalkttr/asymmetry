@@ -17,11 +17,17 @@ def _median(xs):
     return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
 
 
+def _screen(dsn, res, today):
+    universe.persist(dsn, res)
+    store.set_screen(dsn, res.cik, res.status,
+                     universe.review_days(res.status, res.reason_code), today)
+
+
 def main():
     today = date.today()
     sec = SEC(S.sec_ua)
 
-    # ---- 1) SEC daily index — instrumented walk-back ----
+    # ---- 1) SEC daily index — instrumented, multi-filename ----
     idx_rows, probes, idx_date, idx_status = [], [], None, "NOT_PUBLISHED"
     for back in range(0, 10):
         d = today - timedelta(days=back)
@@ -29,10 +35,9 @@ def main():
             continue
         rows, info = sec.probe_index(d)
         probes.append(info)
-        print(f"index {d} -> {info['status_category']} "
-              f"http={info['http_status']} bytes={info['response_bytes']} "
-              f"parsed={info['parsed_count']} {info['duration_ms']}ms "
-              f"{info['error_detail'][:80]}")
+        print(f"index {d} -> {info['status_category']} http={info['http_status']} "
+              f"bytes={info['response_bytes']} parsed={info['parsed_count']} "
+              f"{info['duration_ms']}ms {info['error_detail'][:90]}")
         if info["status_category"] == "SUCCESS":
             idx_rows, idx_date, idx_status = rows, d, "SUCCESS"
             break
@@ -41,8 +46,6 @@ def main():
     with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
         active = c.execute("SELECT cik,ticker,exchange FROM companies WHERE active ORDER BY ticker").fetchall()
-        cands = c.execute("""SELECT cik,ticker,name,sic,exchange FROM companies
-                             WHERE NOT active ORDER BY ticker""").fetchall()
 
     mine = [r for r in idx_rows if r["cik"] in known]
     inserted = 0
@@ -54,7 +57,7 @@ def main():
                        VALUES(%s,%s,%s,%s,%s) ON CONFLICT(accession) DO NOTHING""",
                     [(r["path"].split("/")[-1].replace(".txt", ""), r["cik"], r["form"],
                       r["filed"], "https://www.sec.gov/Archives/" + r["path"]) for r in mine])
-                inserted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else len(mine)
+                inserted = len(mine)
             c.commit()
     new_filing_ciks = {r["cik"] for r in mine if r["form"] in ("10-K", "10-Q")}
 
@@ -103,11 +106,26 @@ def main():
                 continue
             if _median(closes) <= universe.RETAIN["price"]:
                 store.set_active(S.neon_dsn, r["cik"], False)
-                universe.persist(S.neon_dsn, universe.QualificationResult(
+                res = universe.QualificationResult(
                     cik=r["cik"], as_of=today.isoformat(), status="INELIGIBLE",
-                    reason_code="FELL_BELOW_RETENTION_FLOOR", stage="retention"))
+                    reason_code="FELL_BELOW_RETENTION_FLOOR", stage="retention")
+                _screen(S.neon_dsn, res, today)
 
-    # ---- 3) Stages A and B — SEC only, both short-circuit before price credits ----
+    # ---- 3) candidate queue: never-screened first, then due rechecks ----
+    n_active = len(active)
+    at_target = n_active >= S.universe_size
+    if at_target:
+        print(f"universe at target ({n_active}/{S.universe_size}) — maintenance only")
+        cands = []
+    else:
+        with store.conn(S.neon_dsn) as c:
+            cands = c.execute("""
+                SELECT cik,ticker,name,sic,exchange FROM companies
+                WHERE NOT active
+                  AND (next_review_at IS NULL OR next_review_at <= %s)
+                ORDER BY (screened_on IS NULL) DESC, ticker""", (today,)).fetchall()
+        print(f"candidate queue: {len(cands)} due (never-screened first)")
+
     pass1 = []
     for r in cands[:SCAN_CAP]:
         try:
@@ -115,20 +133,19 @@ def main():
             sic = sub.get("sic") or r["sic"]
             a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
             if a[2]:
-                universe.persist(S.neon_dsn, universe.assemble(r["cik"], today, a, EMPTY_B, EMPTY_C))
+                _screen(S.neon_dsn, universe.assemble(r["cik"], today, a, EMPTY_B, EMPTY_C), today)
                 continue
             cf = sec.companyfacts(r["cik"])
             b = universe.stage_b(cf, today)
             if b[2]:
-                universe.persist(S.neon_dsn, universe.assemble(r["cik"], today, a, b, EMPTY_C))
+                _screen(S.neon_dsn, universe.assemble(r["cik"], today, a, b, EMPTY_C), today)
                 continue
             pass1.append((r, a, b, cf))
         except Exception as e:
             print(f"stage A/B skipped {r['ticker']}: {type(e).__name__} {str(e)[:100]}")
             continue
 
-    # ---- 4) Stage C — paced at 8/min globally ----
-    n_active = len(active)
+    # ---- 4) Stage C — paced, only A+B-eligible ----
     budget = max(S.price_budget - len(refresh_tickers), 0)
     print(f"stage C: {len(pass1)} eligible, budget {budget}, scan cap {SCAN_CAP}")
     for (r, a, b, cf) in pass1[:budget]:
@@ -136,7 +153,7 @@ def main():
             rows, vend, prov, meta = universe.resolve_prices(r["ticker"])
             cc = universe.stage_c(rows, b[3]["shares"], False, meta, r["exchange"])
             res = universe.assemble(r["cik"], today, a, b, cc)
-            universe.persist(S.neon_dsn, res)
+            _screen(S.neon_dsn, res, today)
             if res.qualified:
                 store.set_active(S.neon_dsn, r["cik"], True)
                 store.insert_facts(S.neon_dsn, facts_rows(r["cik"], cf))
@@ -164,11 +181,16 @@ def main():
     if fact_rows:
         store.insert_facts(S.neon_dsn, fact_rows)
 
-    # ---- 6) diagnostics + pipeline status ----
+    # ---- 6) diagnostics ----
     counts = store.counts(S.neon_dsn)
-    report = universe.coverage_report(S.neon_dsn, today)
     print(counts)
-    print(report)
+    print(universe.coverage_report(S.neon_dsn, today))
+    with store.conn(S.neon_dsn) as c:
+        q = c.execute("""SELECT COUNT(*) n FROM companies
+                         WHERE NOT active AND (next_review_at IS NULL OR next_review_at <= %s)""",
+                      (today,)).fetchone()["n"]
+        nev = c.execute("SELECT COUNT(*) n FROM companies WHERE screened_on IS NULL").fetchone()["n"]
+    print(f"queue: {q} due now, {nev} never screened")
 
     # ---- 7) macro — best effort ----
     macro_rows, notes = [], []
