@@ -5,11 +5,17 @@ from asymx.config import S
 from asymx import store, universe
 from asymx.ingest.sec import SEC, facts_rows
 from asymx.ingest.prices import twelvedata_eod
-from asymx.ingest.fred import SERIES, fetch_vintage
+from asymx.ingest.fred import SERIES, fetch_vaccine_placeholder if False else SERIES, fetch_vintage
+
+
+def _env_int(name, default):
+    v = (os.environ.get(name) or "").strip()
+    return int(v) if v else default
+
 
 EMPTY_B = ([], [], None, {})
 EMPTY_C = ([], [], None, {})
-SCAN_CAP = int(os.environ.get("CANDIDATE_SCAN_CAP", "1000"))
+SCAN_CAP = _env_int("CANDIDATE_SCAN_CAP", 1000)
 
 
 def _median(xs):
