@@ -1,7 +1,7 @@
 """Golden set: 25 adversarially-stratified companies for manual adjudication.
 
 DB-only — zero SEC calls, zero price credits, fully reproducible in CI.
-Buckets are chosen to stress the logic, not to estimate a population error rate.
+All dates are serialized to ISO strings before JSON storage.
 """
 import os, sys, json, uuid, statistics
 from datetime import date
@@ -21,6 +21,10 @@ def q(sql, params=None):
 def _median(xs):
     xs = sorted(xs); n = len(xs)
     return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def _iso(v):
+    return None if v is None else str(v)[:10]
 
 
 def buckets():
@@ -63,8 +67,7 @@ def evidence(cik):
     amd = q("""SELECT COUNT(DISTINCT accession) n FROM facts_raw
                WHERE cik=%s AND form IN ('10-Q/A','10-K/A','10-KT/A')""", (cik,))[0]["n"]
     sel, _ = pit.facts_asof(S.neon_dsn, cik, today)
-    anomalies = []
-    rev = None
+    anomalies, rev = [], None
     for t in REV_TAGS:
         anomalies += pit.period_anomalies(sel, t)
         if rev is None:
@@ -82,14 +85,15 @@ def evidence(cik):
         company={k: comp.get(k) for k in
                  ("cik", "ticker", "name", "sic", "exchange", "active",
                   "screen_status", "reporting_continuity", "operating_start_q")},
-        decision=log[0] if log else None,
+        decision={k: (_iso(v) if k == "as_of" else v) for k, v in (log[0] or {}).items()},
         facts=dict(rows=facts["n"], distinct_accessions=facts["a"], amendments=amd),
         anomalies=anomalies[:4],
-        revenue=None if not rev else dict(value=str(rev["value"]), start=rev["period_start"],
-                                          end=rev["period_end"], accession=rev["accession"],
-                                          filed=str(rev["filed_at"])),
-        shares=None if not sh else dict(value=str(sh["value"]), as_of=str(sh["period_end"]),
-                                        accession=sh["accession"]),
+        revenue=None if not rev else dict(
+            value=str(rev["value"]), start=_iso(rev["period_start"]),
+            end=_iso(rev["period_end"]), accession=rev["accession"],
+            filed=_iso(rev["filed_at"])),
+        shares=None if not sh else dict(
+            value=str(sh["value"]), as_of=_iso(sh["period_end"]), accession=sh["accession"]),
         price=price, median_dv_60d=round(_median(dv)) if dv else None,
         market_cap=round(cap) if cap else None)
 
@@ -101,7 +105,6 @@ def main():
         if cik in seen:
             continue
         seen.add(cik); picks.append((bucket, cik, ticker))
-    # top up to 25 from active, smallest first by ticker
     if len(picks) < 25:
         for r in q("SELECT cik, ticker FROM companies WHERE active ORDER BY ticker"):
             if r["cik"] not in seen:
@@ -115,9 +118,9 @@ def main():
         c.execute("DELETE FROM golden_set WHERE verdict IS NULL")
         c.commit()
 
-    rows_out = []
+    rows_out, insert_rows = [], []
     for bucket, cik, ticker in picks:
-        ev = evidence(cik)
+        ev = evidence(cik)                      # computed ONCE, reused for print + store
         dec = ev["decision"] or {}
         rows_out.append(dict(
             cik=cik, ticker=ticker, bucket=bucket,
@@ -133,6 +136,10 @@ def main():
             shares_as_of=ev["shares"]["as_of"] if ev["shares"] else None,
             price=ev["price"], median_dv_60d=ev["median_dv_60d"],
             market_cap=ev["market_cap"]))
+        insert_rows.append((run_id, bucket, cik, ticker, json.dumps(ev, default=str),
+                            dec.get("status"), dec.get("reason_code"),
+                            ev["company"].get("reporting_continuity")))
+
         print(f"--- {ticker} [{bucket}] sic={ev['company'].get('sic')} "
               f"active={ev['company'].get('active')}")
         print(f"    decision: {dec.get('status')} / {dec.get('reason_code')} "
@@ -153,11 +160,7 @@ def main():
         with c.cursor() as cur:
             cur.executemany("""INSERT INTO golden_set(run_id,bucket,cik,ticker,evidence_json,
                                pipeline_status,pipeline_reason,continuity)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                            [(run_id, r["bucket"], r["cik"], r["ticker"],
-                              json.dumps(next(e for e in [evidence(r["cik"])])),
-                              r["pipeline_status"], r["pipeline_reason"], r["continuity"])
-                             for r in rows_out])
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""", insert_rows)
         c.commit()
 
     hdr = ["cik", "ticker", "bucket", "sic", "active", "pipeline_status", "pipeline_reason",
