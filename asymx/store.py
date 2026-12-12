@@ -24,10 +24,18 @@ def set_active(dsn, cik, active=True):
         c.execute("UPDATE companies SET active=%s WHERE cik=%s", (active, cik))
         c.commit()
 
+def set_sic_many(dsn, pairs):
+    """pairs = [(sic, cik), ...]. SEC submissions SIC is authoritative and current;
+    overwriting an older value is correct (companies do change SIC)."""
+    if not pairs:
+        return 0
+    with conn(dsn) as c:
+        with c.cursor() as cur:
+            cur.executemany("UPDATE companies SET sic=%s WHERE cik=%s", pairs)
+        c.commit()
+    return len(pairs)
+
 def set_screen(dsn, cik, status, review_days, on_date):
-    """Record the verdict and when this company may next be re-examined.
-    Without this, permanent rejects sit at the front of the alphabetical scan
-    forever and the universe stalls."""
     with conn(dsn) as c:
         c.execute("""UPDATE companies
                      SET screen_status=%s, screened_on=%s,
