@@ -88,3 +88,30 @@ def test_selection_is_order_independent():
     a, _ = pit.select_asof([ORIGINAL, AMENDED], "2026-12-01")
     b, _ = pit.select_asof([AMENDED, ORIGINAL], "2026-12-01")
     assert a == b
+
+
+def test_fresh_start_successor_period_is_flagged():
+    # Predecessor full year + successor stub sharing period_end, as in BTU 2016.
+    pred = _o(1, "A", "2017-03-22", 100, start="2016-01-01", end="2016-12-31")
+    succ = _o(2, "A", "2017-03-22", 60, start="2016-04-13", end="2016-12-31")
+    q1 = _o(3, "A", "2016-05-06", 30, start="2016-01-01", end="2016-03-31")
+    sel, _ = pit.select_asof([pred, succ, q1], "2026-12-01")
+    issues = pit.period_anomalies(sel, "Revenues")
+    assert any(i["period_start"] == "2016-04-13" for i in issues)
+    rows, iss = pit.series(sel, "Revenues")
+    assert iss, "series() must surface the anomaly, not return a clean series"
+
+
+def test_52_53_week_calendar_is_not_false_flagged():
+    # ANF-style retail calendar: shared anchor Jan 30 across Q1/H1/FY.
+    q1 = _o(1, "A", "2011-06-08", 10, start="2011-01-30", end="2011-04-30")
+    h1 = _o(2, "A", "2011-09-08", 20, start="2011-01-30", end="2011-07-30")
+    fy = _o(3, "A", "2012-03-08", 40, start="2011-01-30", end="2012-01-28")
+    sel, _ = pit.select_asof([q1, h1, fy], "2026-12-01")
+    assert pit.period_anomalies(sel, "Revenues") == []
+
+
+def test_standalone_quarter_not_flagged():
+    q2 = _o(1, "A", "2016-08-08", 10, start="2016-04-01", end="2016-06-30")
+    sel, _ = pit.select_asof([q2], "2026-12-01")
+    assert pit.period_anomalies(sel, "Revenues") == []
