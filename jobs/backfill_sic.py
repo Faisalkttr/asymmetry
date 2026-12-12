@@ -1,17 +1,17 @@
-"""One-time SIC backfill. SEC-only — zero price credits.
-
-Bootstrap seeded companies from the ticker file, which carries no SIC, and the old
-promotion path never persisted it, so every active company had sic=NULL. This fills
-active companies first, then as many inactive as the cap allows. Idempotent: it only
-targets rows where sic IS NULL, so each run shrinks the remaining set.
-"""
+"""One-time SIC backfill. SEC-only — zero price credits. Idempotent."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 from asymx.ingest.sec import SEC
 
-CAP = int(os.environ.get("SIC_BACKFILL_CAP", "3000"))
+
+def _env_int(name, default):
+    v = (os.environ.get(name) or "").strip()
+    return int(v) if v else default
+
+
+CAP = _env_int("SIC_BACKFILL_CAP", 3000)
 
 
 def main():
@@ -52,8 +52,7 @@ def main():
     print(f"active with SIC: {a_tot - a_null}/{a_tot} · inactive still NULL: {i_null}")
     print("top active SIC codes: " + ", ".join(f"{t['sic']}×{t['n']}" for t in top))
     if a_null:
-        print(f"\n{a_null} active companies still lack SIC — re-run backfill_sic "
-              f"(they may be among the inactive-first remainder or errored).")
+        print(f"\n{a_null} active companies still lack SIC — re-run backfill_sic.")
 
 
 if __name__ == "__main__":
