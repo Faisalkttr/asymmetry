@@ -1,5 +1,8 @@
 name: requalify
-on: {workflow_dispatch: }
+
+on:
+  workflow_dispatch:
+
 jobs:
   requalify:
     runs-on: ubuntu-latest
@@ -7,11 +10,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
+        with:
+          python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python jobs/requalify.py
+      - run: python -u jobs/requalify.py
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
           SEC_UA: ${{ secrets.SEC_UA }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TIINGO_TOKEN: ${{ secrets.TIINGO_TOKEN }}
+          REQUALIFY_PRICE_CAP: ${{ vars.REQUALIFY_PRICE_CAP }}
