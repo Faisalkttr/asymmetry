@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, asdict
 from asymx import store, quarterly
 from asymx.ingest.prices import twelvedata_eod, tiingo_eod
 
-POLICY = "universe-v1.2"
+POLICY = "universe-v1.3"
 SHELL_SIC = {"6770"}
 FUND_SIC = {"6726", "6798", "6732", "6722"}
 REIT_SIC = {"6738"}
@@ -22,11 +22,37 @@ A_STAGES = {"security_type", "sic", "entity", "filings"}
 B_STAGES = {"fundamentals"}
 MAX_BAR_AGE_DAYS = 7
 
+# Security/issuer type essentially never changes -> recheck quarterly.
+PERMANENT_REASONS = {
+    "FOREIGN_PRIVATE_ISSUER", "FUND_OR_CEF", "FUND_SIC", "BLANK_CHECK",
+    "PREFERRED_WARRANT_UNIT", "NOT_OPERATING", "ETF",
+    "REIT_LP_SPECIALIST_ROUTED", "VENDOR_SECURITY_TYPE_MISMATCH", "NON_USD_CURRENCY",
+}
+# Market conditions and accumulating history genuinely move -> recheck monthly.
+MUTABLE_REASONS = {
+    "ILLIQUID", "MARKET_CAP_OUT_OF_RANGE", "BELOW_PRICE_FLOOR",
+    "INSUFFICIENT_QUARTER_HISTORY", "INSUFFICIENT_POSITIVE_REVENUE",
+    "DELINQUENT_FILER", "FELL_BELOW_RETENTION_FLOOR",
+}
+
+
+def review_days(status, reason_code):
+    """INDETERMINATE is retryable, never a rejection. Permanent type -> 90d."""
+    if status in ("INDETERMINATE", "QUARANTINED", "PENDING_RETRY"):
+        return 1
+    if status == "QUALIFIED":
+        return 30
+    if reason_code in PERMANENT_REASONS:
+        return 90
+    if reason_code in MUTABLE_REASONS:
+        return 30
+    return 30
+
 
 @dataclass
 class QualificationResult:
     cik: str; as_of: str; policy_version: str = POLICY
-    status: str = "INDETERMINATE"   # QUALIFIED|INELIGIBLE|INDETERMINATE|QUARANTINED|PENDING_RETRY
+    status: str = "INDETERMINATE"
     qualified: bool = False
     reason_code: str = ""
     stage: str = ""
@@ -47,8 +73,6 @@ def _pd(s):
 
 
 def _filings(sub):
-    """REAL SEC shape: filings.recent.form (SINGULAR) parallel to filingDate.
-    Also accepts 'forms' and list-of-dicts (fixtures). Newest-first."""
     recent = sub.get("filings", {}).get("recent", {})
     forms = recent.get("form") or recent.get("forms") or []
     if forms and isinstance(forms[0], dict):
@@ -57,7 +81,6 @@ def _filings(sub):
     return [(f, dates[i] if i < len(dates) else "") for i, f in enumerate(forms)]
 
 
-# ---- Stage A ----
 def stage_a(sub, ticker, sic, name, today):
     fl, warn, fatal = [], [], None
     filings = _filings(sub)
@@ -115,7 +138,6 @@ def stage_a(sub, ticker, sic, name, today):
     return fl, warn, fatal
 
 
-# ---- Stage B ----
 def stage_b(cf, today):
     fl, warn, fatal = [], [], None
     series = quarterly.quarterly_series(cf)
@@ -157,20 +179,15 @@ def shares_resolution(cf, today):
     return out
 
 
-# ---- Stage C ----
 SYMBOL_CANDIDATES = lambda t: [t, t.replace(".", "-"), t.replace("-", ".")]
 
 
 def _normalize_tiingo(rows):
-    """Tiingo returns 'date' ascending; Twelve Data returns 'datetime' descending.
-    Normalize to the Twelve Data shape using RAW close/volume so adjustment bases
-    are never silently mixed."""
     out = []
     for x in rows or []:
         try:
             out.append({"datetime": str(x.get("date", ""))[:10],
-                        "close": x.get("close"),
-                        "volume": x.get("volume", 0)})
+                        "close": x.get("close"), "volume": x.get("volume", 0)})
         except Exception:
             continue
     out = [r for r in out if r["datetime"] and r["close"] is not None]
@@ -179,9 +196,6 @@ def _normalize_tiingo(rows):
 
 
 def resolve_prices(ticker):
-    """Returns (rows, vendor_symbol, provider, meta).
-    Stops immediately on quota/rate-limit messages — retrying other symbol formats
-    against an exhausted quota burns credits for nothing."""
     from asymx.ingest.prices import twelvedata_call
     for cand in SYMBOL_CANDIDATES(ticker):
         rows, msg, meta = twelvedata_call(cand)
@@ -272,9 +286,8 @@ def stage_c(rows, shares, active, meta=None, expected_exchange=None):
 
 
 def assemble(cik, today, a, b, c):
-    """EARLIEST stage wins. A permanent Stage A/B ineligibility must never be masked
-    by a transient Stage C price failure — that mislabelled ineligible companies as
-    retryable and made eligible-only coverage uncomputable."""
+    """EARLIEST stage wins — permanent ineligibility is never masked by a transient
+    price failure."""
     fl = a[0] + b[0] + c[0]; warn = a[1] + b[1] + c[1]
     fatal = a[2] or b[2] or c[2]
     status = "QUALIFIED" if fatal is None else fatal[0]
@@ -299,16 +312,13 @@ def persist(dsn, res):
 
 
 def summarize_decisions(rows):
-    """Pure function. rows = iterable of (status, stage, reason_code, n).
-    Separates overall determinacy from Stage C resolution — the metric that matters."""
     total = sum(n for _, _, _, n in rows)
     by_status, exited_a, exited_b = {}, 0, 0
     no_data = partial = qualified = retention = short_history = 0
     for status, stage, reason, n in rows:
         by_status[status] = by_status.get(status, 0) + n
         if stage == "retention":
-            retention += n
-            continue
+            retention += n; continue
         if status == "QUALIFIED":
             qualified += n
         if stage in A_STAGES:
@@ -327,8 +337,7 @@ def summarize_decisions(rows):
     evaluable = resolved - partial
     indet = by_status.get("INDETERMINATE", 0)
     return {
-        "total_logged": total,
-        "by_status": by_status,
+        "total_logged": total, "by_status": by_status,
         "funnel": {"entered_a": funnel_total, "exited_a": exited_a, "exited_b": exited_b,
                    "entered_c": entered_c, "qualified": qualified,
                    "retention_demotions": retention},
