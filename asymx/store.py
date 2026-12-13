@@ -43,8 +43,9 @@ def set_screen(dsn, cik, status, review_days, on_date):
         c.commit()
 
 def write_quarterly(dsn, cik, series):
-    """Full replace per company. Key is (cik, period_start, period_end), so label
-    collisions across frames are impossible and orphans are storable."""
+    """Full replace per company. Key is (cik, period_start, period_end).
+    Dedupe by period first: a trailing-12-month figure can yield the same quarter twice."""
+    series = list({(s["period_start"], s["period_end"]): s for s in series}.values())
     rows = [(cik, s.get("fiscal_year"), s.get("fiscal_quarter"), s["value"],
              s["period_start"], s["period_end"], s.get("accession"),
              s.get("filed"), s.get("source")) for s in series]
