@@ -153,3 +153,15 @@ CREATE TABLE IF NOT EXISTS predictions(
 CREATE TABLE IF NOT EXISTS llm_budget(
   day DATE, provider TEXT, calls INT DEFAULT 0, tokens BIGINT DEFAULT 0,
   PRIMARY KEY (day, provider));
+-- ---------- idempotent column migrations for pre-existing databases ----------
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS screen_status TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS screened_on DATE;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS next_review_at DATE;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS reporting_continuity TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS operating_start_q TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS security_class TEXT;
+ALTER TABLE golden_set ADD COLUMN IF NOT EXISTS revenue_tag TEXT;
+ALTER TABLE golden_set ADD COLUMN IF NOT EXISTS pipeline_revenue NUMERIC;
+ALTER TABLE golden_set ADD COLUMN IF NOT EXISTS pipeline_period_end DATE;
+ALTER TABLE golden_set ADD COLUMN IF NOT EXISTS expected_revenue NUMERIC;
+ALTER TABLE golden_set ADD COLUMN IF NOT EXISTS expected_period_end DATE;
