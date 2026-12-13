@@ -2,8 +2,11 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date
 from asymx.config import S
-from asymx import store, universe
+from asymx import store, universe, quarterly
 from asymx.ingest.sec import SEC
+
+EMPTY_B = ([], [], None, {})
+EMPTY_C = ([], [], None, {})
 
 
 def _env_int(name, default):
@@ -11,8 +14,6 @@ def _env_int(name, default):
     return int(v) if v else default
 
 
-EMPTY_B = ([], [], None, {})
-EMPTY_C = ([], [], None, {})
 PRICE_COMPANY_CAP = _env_int("REQUALIFY_PRICE_CAP", 200)
 
 
@@ -34,7 +35,7 @@ def main():
     print(f"requalify {universe.POLICY}: {len(active)} active companies, "
           f"price cap {PRICE_COMPANY_CAP}")
 
-    kept = demoted = indet = quarantined = not_checked = errors = 0
+    kept = demoted = indet = quarantined = not_checked = errors = refreshed = 0
     price_used = 0
     sic_pairs = []
     demote_reasons, quarantined_tickers, indet_reasons = {}, [], {}
@@ -48,10 +49,12 @@ def main():
             sic = raw_sic or r["sic"]
             a = universe.stage_a(sub, r["ticker"], sic, r["name"], today)
 
+            cf = None
             if a[2]:
                 res = universe.assemble(r["cik"], today, a, EMPTY_B, EMPTY_C)
             else:
-                b = universe.stage_b(sec.companyfacts(r["cik"]), today)
+                cf = sec.companyfacts(r["cik"])
+                b = universe.stage_b(cf, today)
                 if b[2]:
                     res = universe.assemble(r["cik"], today, a, b, EMPTY_C)
                 elif price_used >= PRICE_COMPANY_CAP:
@@ -64,6 +67,17 @@ def main():
                     res = universe.assemble(r["cik"], today, a, b, cc)
 
             _screen(S.neon_dsn, res, today)
+
+            # keep continuity labels and quarterly_revenue current on the new logic
+            if cf is not None and not a[2] and not b[2]:
+                series = quarterly.quarterly_series(cf)
+                store.write_quarterly(S.neon_dsn, r["cik"], series)
+                with store.conn(S.neon_dsn) as c:
+                    c.execute("""UPDATE companies SET reporting_continuity=%s,
+                                 operating_start_q=%s WHERE cik=%s""",
+                              (b[3]["status"], str(b[3]["start"]), r["cik"]))
+                    c.commit()
+                refreshed += 1
 
             if res.status == "INELIGIBLE":
                 store.set_active(S.neon_dsn, r["cik"], False)
@@ -88,7 +102,8 @@ def main():
         print(f"sic refreshed for {n} active companies")
 
     print(f"requalify result: kept={kept} demoted={demoted} indeterminate={indet} "
-          f"quarantined={quarantined} not_price_checked={not_checked} errors={errors}")
+          f"quarantined={quarantined} not_price_checked={not_checked} "
+          f"continuity+quarterly refreshed={refreshed} errors={errors}")
     print(f"price lookups used: {price_used}")
     if demote_reasons:
         print("demotions by reason: " +
@@ -98,9 +113,6 @@ def main():
               ", ".join(f"{k}={v}" for k, v in sorted(indet_reasons.items(), key=lambda x: -x[1])))
     if quarantined_tickers:
         print("QUARANTINED — investigate manually: " + ", ".join(quarantined_tickers[:20]))
-    if not_checked:
-        print(f"{not_checked} companies passed SEC stages but were not price-checked "
-              f"(cap reached); they stay active and rotate to the front next run")
 
     print(store.counts(S.neon_dsn))
     print(universe.coverage_report(S.neon_dsn, today))
