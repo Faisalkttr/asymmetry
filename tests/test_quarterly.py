@@ -54,6 +54,18 @@ def test_in_progress_year_works_before_its_10k_exists():
     assert by[(2026, "Q3")]["value"] == 110
 
 
+def test_new_year_q1_is_written_from_its_own_10q():
+    """Review #9: a Q1 10-Q has no YTD anchor; its quarter must still be labelled."""
+    cf = _cf([
+        _e(400, "2025-01-01", "2025-12-31", "2026-03-01", "A4", "10-K", 2025, "FY"),
+        _e(110, "2026-01-01", "2026-03-31", "2026-05-01", "C1"),
+    ])
+    by = {(r["fiscal_year"], r["fiscal_quarter"]): r
+          for r in Q.quarterly_series(cf) if r["fiscal_quarter"]}
+    assert by[(2026, "Q1")]["value"] == 110
+    assert by[(2026, "Q1")]["source"] == "reported"
+
+
 def test_reported_standalone_quarter_preferred_over_derivation():
     cf = _cf([
         _e(100, "2025-01-01", "2025-03-31", "2025-05-01", "A1"),
@@ -81,21 +93,47 @@ def test_no_period_runs_backwards():
 
 
 def test_sub_quarter_stub_is_excluded_from_quarterly_series():
-    """A 5-day predecessor stub is not an operating quarter. It stays visible via
-    pit.period_anomalies (NON_STANDARD_DURATION), not via the quarter series."""
     cf = _cf([_e(10, "2020-03-27", "2020-03-31", "2020-06-01", "S1")])
     assert Q.quarterly_series(cf) == []
 
 
-def test_lone_quarters_become_unlabelled_orphans_not_fake_q1s():
+def test_lone_fiscal_start_quarter_is_labelled_q1():
+    cf = _cf([_e(50, "2020-01-01", "2020-03-31", "2020-05-01", "P1")])
+    s = Q.quarterly_series(cf)
+    assert len(s) == 1
+    assert s[0]["fiscal_quarter"] == "Q1" and s[0]["fiscal_year"] == 2020
+
+
+def test_lone_mid_year_quarter_stays_orphan():
+    cf = _cf([_e(50, "2019-04-01", "2019-06-30", "2019-08-01", "Z2")])
+    s = Q.quarterly_series(cf)
+    assert len(s) == 1
+    assert s[0]["fiscal_quarter"] is None
+    assert s[0]["source"] == "reported_orphan"
+
+
+def test_lone_quarter_mix_labels_only_fiscal_start_months():
     cf = _cf([
         _e(0, "2019-01-01", "2019-03-31", "2019-05-01", "Z1"),
         _e(0, "2019-04-01", "2019-06-30", "2019-08-01", "Z2"),
         _e(50, "2020-01-01", "2020-03-31", "2020-05-01", "P1"),
     ])
-    s = Q.quarterly_series(cf)
-    assert all(r["fiscal_quarter"] is None for r in s)
-    assert len(s) == 3
+    by = {r["period_start"]: r for r in Q.quarterly_series(cf)}
+    assert len(by) == 3
+    assert by["2019-01-01"]["fiscal_quarter"] == "Q1"
+    assert by["2019-04-01"]["fiscal_quarter"] is None
+    assert by["2020-01-01"]["fiscal_quarter"] == "Q1"
+
+
+def test_lone_q1_of_non_calendar_fy_uses_inferred_fy_start_month():
+    cf = _cf([
+        _e(300, "2018-07-01", "2019-06-30", "2019-09-01", "A1", "10-K", 2019, "FY"),
+        _e(320, "2019-07-01", "2020-06-30", "2020-09-01", "A2", "10-K", 2020, "FY"),
+        _e(90, "2020-07-01", "2020-09-30", "2020-11-01", "Q1n"),
+    ])
+    q = [r for r in Q.quarterly_series(cf) if r["period_start"] == "2020-07-01"][0]
+    assert q["fiscal_quarter"] == "Q1"
+    assert q["fiscal_year"] == 2021        # FY ending June 2021
 
 
 def test_continuity_and_counts_use_dates_not_labels():
