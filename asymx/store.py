@@ -25,8 +25,6 @@ def set_active(dsn, cik, active=True):
         c.commit()
 
 def set_sic_many(dsn, pairs):
-    """pairs = [(sic, cik), ...]. SEC submissions SIC is authoritative and current;
-    overwriting an older value is correct (companies do change SIC)."""
     if not pairs:
         return 0
     with conn(dsn) as c:
@@ -44,22 +42,6 @@ def set_screen(dsn, cik, status, review_days, on_date):
                   (status, on_date, on_date, int(review_days), cik))
         c.commit()
 
-def insert_facts(dsn, rows):
-    if not rows:
-        return 0
-    with conn(dsn) as c:
-        with c.cursor() as cur:
-            cur.executemany("""INSERT INTO facts(cik,tag,val,unit,period_end,fy,fp,form,
-                               accession,filed,source_url,kind,confidence)
-                               VALUES(%(cik)s,%(tag)s,%(val)s,%(unit)s,%(period_end)s,%(fy)s,
-                               %(fp)s,%(form)s,%(accession)s,%(filed)s,%(source_url)s,
-                               %(kind)s,%(confidence)s)
-                               ON CONFLICT (cik, tag, period_end, fp, accession) DO UPDATE
-                               SET val=EXCLUDED.val, filed=EXCLUDED.filed,
-                                   kind=EXCLUDED.kind, confidence=EXCLUDED.confidence""", rows)
-        c.commit()
-    return len(rows)
-
 def upsert_filing(dsn, accession, cik, form, filed, url):
     with conn(dsn) as c:
         c.execute("""INSERT INTO filings(accession,cik,form,filed,url)
@@ -68,9 +50,11 @@ def upsert_filing(dsn, accession, cik, form, filed, url):
         c.commit()
 
 def counts(dsn):
+    """facts count now reads facts_raw — the legacy lossy table no longer exists."""
     with conn(dsn) as c:
         out = {}
-        for t in ("companies", "facts", "filings"):
-            out[t] = c.execute(f"SELECT COUNT(*) n FROM {t}").fetchone()["n"]
+        out["companies"] = c.execute("SELECT COUNT(*) n FROM companies").fetchone()["n"]
+        out["facts"] = c.execute("SELECT COUNT(*) n FROM facts_raw").fetchone()["n"]
+        out["filings"] = c.execute("SELECT COUNT(*) n FROM filings").fetchone()["n"]
         out["universe"] = c.execute("SELECT COUNT(*) n FROM companies WHERE active").fetchone()["n"]
         return out
