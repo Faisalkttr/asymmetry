@@ -4,12 +4,10 @@ from datetime import date
 _PLACEHOLDER_LOCAL = {"you", "your", "placeholder", "todo", "fixme", "changeme", "admin"}
 _PLACEHOLDER_DOMAIN = {"yourdomain.com", "placeholder.com", "changeme.com", "todo.com"}
 
-# Tried in order per date. company.idx exists for recent dates where master.idx is absent.
 INDEX_PATTERNS = ("company.{d}.idx", "master.{d}.idx", "form.{d}.idx")
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-# The three daily-index variants share five fields but in different orders.
 _COLUMN_ORDERS = (
     ("cik", "name", "form", "filed", "path"),    # master.idx
     ("name", "cik", "form", "filed", "path"),    # company.idx
@@ -36,6 +34,7 @@ TAGS = [
     "AccountsReceivableNetCurrent", "InventoryNet",
     "AssetsCurrent", "LiabilitiesCurrent", "StockholdersEquity",
     "CommonStockSharesOutstanding",
+    "EntityCommonStockSharesOutstanding",   # dei cover page — instant fact, unit=shares
     "WeightedAverageNumberOfDilutedSharesOutstanding",
     "IncomeTaxExpenseBenefit",
 ]
@@ -43,13 +42,8 @@ TAGSET = set(TAGS)
 
 
 def _parse_idx(text):
-    """Order-agnostic daily-index parser.
-
-    Tries each known column order and keeps the one that validates the most lines
-    (CIK all digits, filed an ISO date, path containing '/'). This makes the parser
-    self-correcting across master/company/form variants instead of assuming one.
-    Returns (rows, order_used).
-    """
+    """Order-agnostic daily-index parser: tries each known column order and keeps
+    the one validating the most lines (CIK digits, ISO date, path with '/')."""
     lines = [l for l in text.splitlines() if l.count("|") == 4]
     best_rows, best_order = [], None
     for order in _COLUMN_ORDERS:
@@ -145,13 +139,11 @@ class SEC:
             info["status_category"] = "SUCCESS"
             info["error_detail"] = f"order={order[0]}-first"
         else:
-            # 200 but nothing parsed = wrong/unknown format, NOT a success.
             info["status_category"] = "PARSE_FAILURE"
             info["error_detail"] = "200 OK but 0 parsable rows"
         return rows, info
 
     def probe_index(self, d: date):
-        """Try each index filename; first one that actually parses wins."""
         base, stamp, tried, last = self.index_base(d), f"{d:%Y%m%d}", [], None
         for pattern in INDEX_PATTERNS:
             fname = pattern.format(d=stamp)
@@ -180,7 +172,6 @@ def _dim_key(e):
 
 
 def raw_fact_rows(cik, cf, source_kind="companyfacts"):
-    """Preserve EVERY distinguishable source observation for our tag set."""
     rows, source_count, skipped = [], 0, 0
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json"
     for taxonomy, tags in (cf.get("facts") or {}).items():
