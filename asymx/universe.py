@@ -101,8 +101,8 @@ def stage_a(sub, ticker, sic, name, today):
         fatal = ("INELIGIBLE", "PREFERRED_WARRANT_UNIT", "security_type")
     fl.append(_f("security_type", fatal is None, sub.get("entityType")))
 
-    if sic in REIT_SIC or any(w in (name or "").upper()
-                              for w in ("PARTNERS", "L.P.", "ROYALTY", "TRUST")):
+    name_hit = any(w in (name or "").upper() for w in ("PARTNERS", "L.P.", "ROYALTY", "TRUST"))
+    if sic in REIT_SIC or (not sic and name_hit):
         fatal = fatal or ("INELIGIBLE", "REIT_LP_SPECIALIST_ROUTED", "security_type")
         warn.append("SPECIALIST_MODEL_REQUIRED")
 
