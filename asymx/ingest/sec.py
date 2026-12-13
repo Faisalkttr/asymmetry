@@ -3,14 +3,24 @@ from datetime import date
 
 _PLACEHOLDER_LOCAL = {"you", "your", "placeholder", "todo", "fixme", "changeme", "admin"}
 _PLACEHOLDER_DOMAIN = {"yourdomain.com", "placeholder.com", "changeme.com", "todo.com"}
+
+# Tried in order per date. company.idx exists for recent dates where master.idx is absent.
 INDEX_PATTERNS = ("company.{d}.idx", "master.{d}.idx", "form.{d}.idx")
 
-# Extended for Steps 3-5 so we do not need a second re-ingest.
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# The three daily-index variants share five fields but in different orders.
+_COLUMN_ORDERS = (
+    ("cik", "name", "form", "filed", "path"),    # master.idx
+    ("name", "cik", "form", "filed", "path"),    # company.idx
+    ("form", "name", "cik", "filed", "path"),    # form.idx
+)
+
 TAGS = [
     "Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
     "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet",
-    "RevenueRemainingPerformanceObligation",          # RPO, NOT backlog
-    "ContractWithCustomerLiabilityCurrent",           # deferred revenue, NOT backlog
+    "RevenueRemainingPerformanceObligation",
+    "ContractWithCustomerLiabilityCurrent",
     "ContractWithCustomerLiabilityNoncurrent",
     "GrossProfit", "OperatingIncomeLoss", "NetIncomeLoss",
     "ResearchAndDevelopmentExpense", "ShareBasedCompensation",
@@ -26,10 +36,31 @@ TAGS = [
     "AccountsReceivableNetCurrent", "InventoryNet",
     "AssetsCurrent", "LiabilitiesCurrent", "StockholdersEquity",
     "CommonStockSharesOutstanding",
-    "WeightedAverageNumberOfDilutedSharesOutstanding",  # never used for spot market cap
+    "WeightedAverageNumberOfDilutedSharesOutstanding",
     "IncomeTaxExpenseBenefit",
 ]
 TAGSET = set(TAGS)
+
+
+def _parse_idx(text):
+    """Order-agnostic daily-index parser.
+
+    Tries each known column order and keeps the one that validates the most lines
+    (CIK all digits, filed an ISO date, path containing '/'). This makes the parser
+    self-correcting across master/company/form variants instead of assuming one.
+    Returns (rows, order_used).
+    """
+    lines = [l for l in text.splitlines() if l.count("|") == 4]
+    best_rows, best_order = [], None
+    for order in _COLUMN_ORDERS:
+        rows, ok = [], 0
+        for l in lines:
+            d = dict(zip(order, (p.strip() for p in l.split("|"))))
+            if d["cik"].isdigit() and _DATE_RE.match(d["filed"]) and "/" in d["path"]:
+                rows.append(d); ok += 1
+        if ok > len(best_rows):
+            best_rows, best_order = rows, order
+    return best_rows, best_order
 
 
 class SEC:
@@ -91,6 +122,7 @@ class SEC:
         info["content_type"] = r.headers.get("Content-Type", "")
         info["response_bytes"] = len(r.content or b"")
         body = (r.text or "")[:200]
+
         if r.status_code in (429, 503):
             info["status_category"] = "SEC_RATE_LIMITED"; info["error_detail"] = body
             return [], info
@@ -106,26 +138,27 @@ class SEC:
             info["status_category"] = "NETWORK_FAILURE"
             info["error_detail"] = f"HTTP {r.status_code}"
             return [], info
-        try:
-            rows = [dict(zip(("cik", "name", "form", "filed", "path"), p))
-                    for l in r.text.splitlines()
-                    if len(p := l.split("|")) == 5 and p[0].isdigit()]
-        except Exception as e:
-            info["status_category"] = "PARSE_FAILURE"
-            info["error_detail"] = f"{type(e).__name__}: {str(e)[:120]}"
-            return [], info
+
+        rows, order = _parse_idx(r.text)
         info["parsed_count"] = len(rows)
-        info["status_category"] = "SUCCESS" if rows else "SUCCESS_NO_RELEVANT_FILINGS"
+        if rows:
+            info["status_category"] = "SUCCESS"
+            info["error_detail"] = f"order={order[0]}-first"
+        else:
+            # 200 but nothing parsed = wrong/unknown format, NOT a success.
+            info["status_category"] = "PARSE_FAILURE"
+            info["error_detail"] = "200 OK but 0 parsable rows"
         return rows, info
 
     def probe_index(self, d: date):
+        """Try each index filename; first one that actually parses wins."""
         base, stamp, tried, last = self.index_base(d), f"{d:%Y%m%d}", [], None
         for pattern in INDEX_PATTERNS:
             fname = pattern.format(d=stamp)
             rows, info = self._probe_one(base + fname, d)
-            tried.append(f"{fname}={info['http_status']}")
+            tried.append(f"{fname}={info['http_status']}/{info['parsed_count']}")
             last = info
-            if info["status_category"] in ("SUCCESS", "SUCCESS_NO_RELEVANT_FILINGS"):
+            if info["status_category"] == "SUCCESS":
                 info["error_detail"] = "tried " + ", ".join(tried)
                 return rows, info
         last["error_detail"] = ("tried " + ", ".join(tried) + " | " +
@@ -147,11 +180,7 @@ def _dim_key(e):
 
 
 def raw_fact_rows(cik, cf, source_kind="companyfacts"):
-    """Preserve EVERY distinguishable source observation for our tag set.
-    No form filter, no duration collapse. Returns rows plus reconciliation counts.
-
-    source_kind is explicit: companyfacts is consolidated, non-custom-taxonomy data.
-    It is NOT equivalent to full filing inline-XBRL context."""
+    """Preserve EVERY distinguishable source observation for our tag set."""
     rows, source_count, skipped = [], 0, 0
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json"
     for taxonomy, tags in (cf.get("facts") or {}).items():
@@ -177,20 +206,3 @@ def raw_fact_rows(cik, cf, source_kind="companyfacts"):
                                   else None),
                         value=val, filed_at=e["filed"], source_url=url))
     return {"rows": rows, "source_count": source_count, "skipped": skipped}
-
-
-def facts_rows(cik, cf):
-    """DEPRECATED — writes the legacy lossy table. Retained only so an un-migrated
-    daily run does not crash. Do not use for analytical consumption."""
-    out = []
-    for ns, tags in (cf.get("facts") or {}).items():
-        for tag in TAGS:
-            for unit, entries in (tags.get(tag, {}).get("units") or {}).items():
-                for e in entries:
-                    if e.get("form") in ("10-Q", "10-K") and "end" in e and "filed" in e:
-                        out.append(dict(cik=cik, tag=tag, val=e["val"], unit=unit,
-                            period_end=e["end"], fy=e.get("fy"), fp=e.get("fp"), form=e["form"],
-                            accession=e.get("accn"), filed=e["filed"],
-                            source_url=f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json",
-                            kind="reported", confidence=1.0))
-    return out
