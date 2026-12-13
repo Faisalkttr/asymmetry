@@ -1,6 +1,5 @@
 # app/streamlit_app.py — ASYM-X · COMMAND DECK
-# Adds: CSV download on every table, coverage-funnel panel, four-signal freshness,
-#       SEC index probe log. No DDL. All dynamic text escaped.
+# Reads facts_raw exclusively. Legacy lossy `facts` table has been dropped.
 
 import html as _html
 import json
@@ -152,7 +151,7 @@ a{color:var(--info);}
 """
 st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 
-SNAPSHOT = {"candidates": 6013, "universe": 128, "facts": 253882, "filings": 1476,
+SNAPSHOT = {"candidates": 6013, "universe": 255, "facts": 731220, "filings": 1476,
             "latest": "2026-12-04"}
 SNAP_FORMS = [("4", 516), ("424B2", 279), ("8-K", 155), ("144", 149), ("6-K", 100),
               ("FWP", 40), ("SCHEDULE 13G/A", 22), ("3", 18), ("SCHEDULE 13D/A", 17),
@@ -168,7 +167,7 @@ CORE_SQL = """
 SELECT json_build_object(
   'candidates', (SELECT COUNT(*) FROM companies),
   'universe',   (SELECT COUNT(*) FROM companies WHERE active),
-  'facts',      (SELECT COUNT(*) FROM facts),
+  'facts',      (SELECT COUNT(*) FROM facts_raw),
   'filings',    (SELECT COUNT(*) FROM filings),
   'latest',     (SELECT MAX(filed) FROM filings),
   'forms',      (SELECT COALESCE(json_agg(t), '[]'::json) FROM (
@@ -257,16 +256,17 @@ def universe_rows():
     try:
         d = query("""
             SELECT c.cik, c.ticker, c.name, c.exchange,
-                   lr.val AS revenue, lr.period_end AS period,
+                   lr.value AS revenue, lr.period_end AS period,
                    COALESCE(q.n, 0) AS quarters
             FROM companies c
             LEFT JOIN LATERAL (
-                SELECT f.val, f.period_end FROM facts f
-                WHERE f.cik = c.cik AND f.tag = ANY(%s)
-                ORDER BY f.period_end DESC LIMIT 1) lr ON TRUE
+                SELECT f.value, f.period_end FROM facts_raw f
+                WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.dimension_key = ''
+                ORDER BY f.period_end DESC, f.filed_at DESC LIMIT 1) lr ON TRUE
             LEFT JOIN LATERAL (
-                SELECT COUNT(DISTINCT f.period_end) AS n FROM facts f
-                WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.val > 0) q ON TRUE
+                SELECT COUNT(DISTINCT f.period_end) AS n FROM facts_raw f
+                WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.value > 0
+                  AND f.dimension_key = '') q ON TRUE
             WHERE c.active ORDER BY c.ticker""", (tags, tags))
         LAST_ERROR = ""
         return d, True
@@ -325,7 +325,7 @@ def export_table(name):
     sql = {
         "companies": "SELECT * FROM companies ORDER BY ticker",
         "filings": "SELECT * FROM filings ORDER BY filed DESC, form",
-        "facts": "SELECT * FROM facts ORDER BY cik, period_end DESC",
+        "facts": "SELECT * FROM facts_raw ORDER BY cik, period_end DESC",
         "prices": "SELECT * FROM prices ORDER BY trade_date DESC",
         "macro": "SELECT * FROM macro ORDER BY asof DESC, series, obs_date DESC",
         "qualification_log": "SELECT * FROM qualification_log ORDER BY id DESC",
@@ -352,8 +352,6 @@ def humanize(code):
 
 
 def funnel_metrics(rows):
-    """App-side copy of the funnel arithmetic. Kept local so the app never imports
-    job-only modules (universe -> ingest.prices)."""
     total = sum(n for _, _, _, n in rows)
     by_status, exited_a, exited_b = {}, 0, 0
     no_data = partial = qualified = retention = short_hist = 0
@@ -615,7 +613,7 @@ elif nav == "Universe":
             if st.session_state.u_viewname.strip():
                 payload = {k: st.session_state.get(k) for k in
                            ["u_search", "u_exch", "u_sort", "u_order", "u_minq",
-                            "u_minrev", "u_staronly", "u_pagesize"]}
+                    "u_minrev", "u_staronly", "u_pagesize"]}
                 try:
                     execute("""INSERT INTO views(name,payload) VALUES(%s,%s)
                                ON CONFLICT(name) DO UPDATE SET payload=EXCLUDED.payload""",
@@ -737,9 +735,10 @@ elif nav == "Universe":
             row = U[U.ticker == pick].iloc[0]
             cik = str(row.cik)
             try:
-                facts = query("""SELECT tag, val, unit, period_end, form, accession, filed
-                                 FROM facts WHERE cik=%s
-                                 ORDER BY period_end DESC LIMIT 200""", (cik,))
+                facts = query("""SELECT tag, value AS val, unit, period_start, period_end,
+                                        form, accession, filed_at AS filed
+                                 FROM facts_raw WHERE cik=%s AND dimension_key = ''
+                                 ORDER BY period_end DESC, filed_at DESC LIMIT 200""", (cik,))
             except Exception:
                 facts = pd.DataFrame()
             starred = cik in WL
@@ -811,10 +810,14 @@ elif nav == "Queue":
                  f'<span class="v">{contrib:+.1f}</span></div>')
     st.markdown(rows + """
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
-      <span class="pill up">EV +100.5%</span>
-      <span class="pill up">AR 6.5 → priority investigation</span>
-      <span class="pill warn">challenge every assumption above AR 4</span>
-    </div></div>""", unsafe_allow_html=True)
+      <span class="pill warn">Asymmetry Assessment: Provisional</span>
+      <span class="pill info">scenario valuations, not probabilities</span>
+    </div>
+    <p style="color:var(--muted);font-size:13px;margin-top:10px">Per DR-001 the original
+    asymmetry ratio is experimental only. Bear/base/bull/outlier valuations, downside %,
+    upside %, payoff ratio, assumption sensitivity and evidence coverage will be shown
+    here once Step 10 lands. No probability-weighted return is produced.</p></div>""",
+        unsafe_allow_html=True)
     st.write("")
     st.markdown("""
     <div class="panel"><h3>Hard brakes — applied after any model speaks</h3>
@@ -824,6 +827,8 @@ elif nav == "Queue":
     <div class="rule amber">Repeated promotional behaviour + dilution → capped at 55</div>
     <div class="rule">Evidence coverage &lt; 70% → NO RANK at all</div>
     <div class="rule">No clear thesis-invalidation condition → REJECT</div>
+    <div class="rule amber">Unknown material risk → provisional ranking restriction,
+    never treated as cleared</div>
     </div>""", unsafe_allow_html=True)
 
 elif nav == "Journal":
@@ -935,7 +940,8 @@ elif nav == "Calibration":
         dl(resolved, "predictions_resolved.csv", "⬇ Download resolved cases", "dl_pred")
     else:
         st.markdown(f'<div class="empty"><b>N/A — no resolved outcomes yet, and that is '
-                    f'honest.</b><br>{len(P)} predictions logged so far.</div>',
+                    f'honest.</b><br>{len(P)} predictions logged so far. Per DR-002, Mode A '
+                    f'is permanent: no calibrated probabilities are assumed.</div>',
                     unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
 
@@ -952,7 +958,7 @@ elif nav == "Exports":
         ("quarterly_revenue", "Quarterly revenue (normalized)", "derived quarters"),
         ("prices", "Prices", "EOD history"),
         ("macro", "Macro vintages", "ALFRED as-of series"),
-        ("facts", "Financial facts", "250k+ rows — large file, allow time"),
+        ("facts", "Financial facts (facts_raw)", "731k+ rows — large file, allow time"),
     ]:
         c1, c2 = st.columns([2.2, 1.4])
         with c1:
