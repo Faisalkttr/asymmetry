@@ -3,7 +3,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date, timedelta, datetime, timezone
 from asymx.config import S
 from asymx import store, universe, facts_store, quarterly
-from asymx.ingest.sec import SEC, facts_rows, raw_fact_rows
+from asymx.ingest.sec import SEC, raw_fact_rows
 from asymx.ingest.prices import twelvedata_eod
 from asymx.ingest.fred import SERIES, fetch_vintage
 
@@ -50,13 +50,10 @@ def _write_quarterly(dsn, cik, series):
     return len(rows)
 
 
-def _ingest_facts(dsn, sec, cik, ticker, cf, today):
-    """facts_raw is the source of truth. Legacy `facts` is a TEMPORARY dual-write
-    until the Streamlit read path is cut over; remove insert_facts after that."""
+def _ingest_facts(dsn, cik, ticker, cf, today):
+    """facts_raw only. The legacy lossy table has been dropped."""
     payload = raw_fact_rows(cik, cf)
-    rec = facts_store.ingest_company(dsn, cik, ticker, payload, f"daily-{today}-{RUN_ID}")
-    store.insert_facts(dsn, facts_rows(cik, cf))   # TEMPORARY
-    return rec
+    return facts_store.ingest_company(dsn, cik, ticker, payload, f"daily-{today}-{RUN_ID}")
 
 
 def main():
@@ -200,8 +197,11 @@ def main():
             _screen(S.neon_dsn, res, today)
             if res.qualified:
                 store.set_active(S.neon_dsn, r["cik"], True)
-                _ingest_facts(S.neon_dsn, sec, r["cik"], r["ticker"], cf, today)
+                rec = _ingest_facts(S.neon_dsn, r["cik"], r["ticker"], cf, today)
                 _write_quarterly(S.neon_dsn, r["cik"], b[3]["series"])
+                print(f"promoted {r['ticker']}: facts src={rec['source_count']} "
+                      f"ins={rec['inserted_count']} dedup={rec['dedup_exact_count']} "
+                      f"reconciled={rec['reconciled']}")
                 with store.conn(S.neon_dsn) as c:
                     c.execute("""UPDATE companies SET reporting_continuity=%s,
                                  operating_start_q=%s, security_class=%s, sic=%s
@@ -222,7 +222,7 @@ def main():
         if r["cik"] in new_filing_ciks:
             try:
                 cf = sec.companyfacts(r["cik"])
-                rec = _ingest_facts(S.neon_dsn, sec, r["cik"], r["ticker"], cf, today)
+                rec = _ingest_facts(S.neon_dsn, r["cik"], r["ticker"], cf, today)
                 series = quarterly.quarterly_series(cf)
                 _write_quarterly(S.neon_dsn, r["cik"], series)
                 print(f"facts+quarterly refreshed {r['ticker']}: "
