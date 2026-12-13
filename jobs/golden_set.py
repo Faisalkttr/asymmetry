@@ -24,13 +24,21 @@ def _iso(v):
     return None if v is None else str(v)[:10]
 
 
+def _is_quarter(r):
+    a = date.fromisoformat(str(r["period_start"])[:10])
+    b = date.fromisoformat(str(r["period_end"])[:10])
+    return 75 <= (b - a).days + 1 <= 105
+
+
 def latest_revenue(sel):
-    """Latest quarter ACROSS all revenue tags. On equal period_end prefer the
-    SHORTEST duration (latest period_start) so a 9M row never masks the quarter."""
+    """Latest STANDALONE QUARTER across all revenue tags. Annuals and YTD rows are
+    excluded so a 10-K total can never present itself as the latest quarter."""
     best = None
     for t in REV_TAGS:
         rows, _ = pit.series(sel, t)
         for r in rows:
+            if not _is_quarter(r):
+                continue
             key = (str(r["period_end"]), str(r["period_start"]))
             if best is None or key > (str(best["period_end"]), str(best["period_start"])):
                 best = dict(r, tag=t)
