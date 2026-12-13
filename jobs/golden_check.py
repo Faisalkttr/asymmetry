@@ -1,6 +1,6 @@
-"""Re-derive each adjudicated golden-set company and fail on drift.
-Compares status, continuity, AND latest revenue/period when an expected value exists.
-Blank expected fields are reported as UNSPECIFIED, never silently skipped."""
+"""Re-derive each adjudicated golden-set company; fail on drift.
+Compares status, continuity, and latest revenue/period when expected values exist.
+Blank expected fields are reported as unspecified, never silently skipped."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date
@@ -18,7 +18,8 @@ def latest_revenue(cik):
     for t in REV_TAGS:
         rows, _ = pit.series(sel, t)
         for r in rows:
-            if best is None or str(r["period_end"]) > str(best["period_end"]):
+            key = (str(r["period_end"]), str(r["period_start"]))
+            if best is None or key > (str(best["period_end"]), str(best["period_start"])):
                 best = r
     return best
 
