@@ -1,20 +1,21 @@
 """Fiscal-quarter construction keyed by ACTUAL period dates.
 
-SEC companyfacts fy/fp describe the FILING's period focus, not each fact's period:
-a Q1 10-Q carries the current quarter AND the prior-year comparative under the same
-(fy, fp). Grouping by (fy, fp) collides two periods and, first-wins, substitutes last
-year's numbers. We group by (period_start, period_end) and build fiscal-year frames
-from the YTD ladder (Q1 / H1 / 9M / FY sharing one start), so the current in-progress
-year works before its 10-K exists.
-
-Periods whose duration fits no fiscal class (e.g. 5-day predecessor stubs) are NOT
-quarters and are excluded here; asymx.pit.period_anomalies surfaces them separately.
+Frames come from the YTD ladder sharing one period_start. Fiscal-year labels:
+- with an annual anchor: year of the annual period_end
+- in-progress (no annual yet): year of Q1 end, +1 when Q1 ends after the company's
+  established fiscal-year-end month (non-calendar and 52/53-week fiscal years)
+A q1-only frame is accepted only when Q1 starts in the fiscal-year-start month, so a
+lone mid-year quarter stays an orphan instead of becoming a fake Q1, while a new
+year's Q1 is written as soon as its 10-Q lands.
 """
+from collections import Counter
 from datetime import date, timedelta
 
 REV_TAGS = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
             "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"]
 DUR = ((75, 105, "quarter"), (165, 200, "half"), (255, 295, "ninemo"), (350, 380, "annual"))
+GAP_FLAG_DAYS = 35          # contiguous quarters gap 1 day; ONE missing quarter ~90
+RECENT_WINDOW = 12          # status looks only at the last 12 quarters
 
 
 def _pd(s):
@@ -58,6 +59,11 @@ def _slot(o, source):
                 accn=o.get("accn"), filed=o.get("filed"))
 
 
+def _fy_end_month(allp):
+    months = Counter(_pd(o["end"]).month for o in allp if o["cls"] == "annual")
+    return months.most_common(1)[0][0] if months else 12
+
+
 def quarterly_series(cf):
     obs = _obs(cf)
     if not obs:
@@ -71,6 +77,8 @@ def quarterly_series(cf):
     for o in sorted(obs, key=lambda o: 0 if o["tag"] == primary else 1):
         per.setdefault((o["start"], o["end"]), o)
     allp = list(per.values())
+    fym = _fy_end_month(allp)
+    fy_start_month = (fym % 12) + 1
 
     by_start = {}
     for o in allp:
@@ -84,10 +92,12 @@ def quarterly_series(cf):
         n9 = next((o for o in g if o["cls"] == "ninemo"), None)
         ann = next((o for o in g if o["cls"] == "annual"), None)
         anchors = {1: q1, 2: half, 3: n9, 4: ann}
-        if not q1 or not any(anchors[n] for n in (2, 3, 4)):
-            continue                      # lone quarter: ordinal unknown -> orphan below
-        ends = [o["end"] for o in anchors.values() if o]
-        fy = _pd(ann["end"]).year if ann else _pd(max(ends)).year
+        if not q1:
+            continue
+        if not any(anchors[n] for n in (2, 3, 4)) and _pd(q1["start"]).month != fy_start_month:
+            continue                      # lone mid-year quarter -> orphan below
+        fy = (_pd(ann["end"]).year if ann else
+              _pd(q1["end"]).year + (1 if _pd(q1["end"]).month > fym else 0))
         slots = {1: _slot(q1, "reported")}
         consumed.add((q1["start"], q1["end"]))
         for n in (2, 3, 4):
@@ -141,8 +151,9 @@ def continuity(series):
         nz = next((r for r in qs if r["value"] > 0), None)
         status = "spac_successor"
         start = nz["period_start"] if nz else None
-    for a, b in zip(qs, qs[1:]):
-        if (_pd(b["period_start"]) - _pd(a["period_end"])).days > 100:
+    recent = qs[-RECENT_WINDOW:]          # ancient holes no longer condemn the company
+    for a, b in zip(recent, recent[1:]):
+        if (_pd(b["period_start"]) - _pd(a["period_end"])).days > GAP_FLAG_DAYS:
             status = "unknown_discontinuity"
             break
     return (status, start, 1)
