@@ -6,6 +6,7 @@ from asymx import store, pit
 
 REV_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
             "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet")
+SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding")
 SHARE_UNITS = ("shares", "share")
 
 
@@ -24,21 +25,26 @@ def _iso(v):
 
 
 def latest_revenue(sel):
-    """Latest quarter ACROSS all revenue tags — a deprecated tag must not win."""
+    """Latest quarter ACROSS all revenue tags. On equal period_end prefer the
+    SHORTEST duration (latest period_start) so a 9M row never masks the quarter."""
     best = None
     for t in REV_TAGS:
         rows, _ = pit.series(sel, t)
         for r in rows:
-            if best is None or str(r["period_end"]) > str(best["period_end"]):
+            key = (str(r["period_end"]), str(r["period_start"]))
+            if best is None or key > (str(best["period_end"]), str(best["period_start"])):
                 best = dict(r, tag=t)
     return best
 
 
 def latest_shares(sel):
-    cands = [o for o in sel.values() if o.get("tag") == "CommonStockSharesOutstanding"]
+    cands = [o for o in sel.values() if o.get("tag") in SHARE_TAGS]
     pref = [o for o in cands if str(o.get("unit")).lower() in SHARE_UNITS]
     pool = pref or cands
-    return max(pool, key=lambda o: str(o["period_end"])) if pool else None
+    if not pool:
+        return None
+    return max(pool, key=lambda o: (str(o["period_end"]),
+                                    o.get("tag") == "CommonStockSharesOutstanding"))
 
 
 def buckets():
@@ -102,7 +108,7 @@ def evidence(cik):
             accession=rev["accession"], filed=_iso(rev["filed_at"]), tag=rev["tag"]),
         shares=None if not sh else dict(
             value=str(sh["value"]), as_of=_iso(sh["period_end"]),
-            unit=sh.get("unit"), accession=sh["accession"]),
+            unit=sh.get("unit"), accession=sh["accession"], tag=sh.get("tag")),
         price=price, median_dv_60d=round(_median(dv)) if dv else None,
         market_cap=round(cap) if cap else None)
 
@@ -158,7 +164,8 @@ def main():
             print(f"    revenue[{ev['revenue']['tag']}] {ev['revenue']['value']} "
                   f"{ev['revenue']['start']}..{ev['revenue']['end']} via {ev['revenue']['accession']} filed {ev['revenue']['filed']}")
         if ev["shares"]:
-            print(f"    shares {ev['shares']['value']} unit={ev['shares']['unit']} as_of {ev['shares']['as_of']}")
+            print(f"    shares {ev['shares']['value']} unit={ev['shares']['unit']} "
+                  f"tag={ev['shares']['tag']} as_of {ev['shares']['as_of']}")
         print(f"    price={ev['price']} medDV60={ev['median_dv_60d']} cap={ev['market_cap']}\n")
 
     with store.conn(S.neon_dsn) as c:
