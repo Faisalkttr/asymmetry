@@ -42,6 +42,23 @@ def set_screen(dsn, cik, status, review_days, on_date):
                   (status, on_date, on_date, int(review_days), cik))
         c.commit()
 
+def write_quarterly(dsn, cik, series):
+    """Full replace per company. Key is (cik, period_start, period_end), so label
+    collisions across frames are impossible and orphans are storable."""
+    rows = [(cik, s.get("fiscal_year"), s.get("fiscal_quarter"), s["value"],
+             s["period_start"], s["period_end"], s.get("accession"),
+             s.get("filed"), s.get("source")) for s in series]
+    if not rows:
+        return 0
+    with conn(dsn) as c:
+        c.execute("DELETE FROM quarterly_revenue WHERE cik=%s", (cik,))
+        with c.cursor() as cur:
+            cur.executemany("""INSERT INTO quarterly_revenue(cik,fiscal_year,fiscal_quarter,
+                                 revenue,period_start,period_end,accession,filed,source)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
+        c.commit()
+    return len(rows)
+
 def upsert_filing(dsn, accession, cik, form, filed, url):
     with conn(dsn) as c:
         c.execute("""INSERT INTO filings(accession,cik,form,filed,url)
@@ -50,7 +67,6 @@ def upsert_filing(dsn, accession, cik, form, filed, url):
         c.commit()
 
 def counts(dsn):
-    """facts count now reads facts_raw — the legacy lossy table no longer exists."""
     with conn(dsn) as c:
         out = {}
         out["companies"] = c.execute("SELECT COUNT(*) n FROM companies").fetchone()["n"]
