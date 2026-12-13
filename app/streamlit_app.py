@@ -262,7 +262,7 @@ def universe_rows():
             LEFT JOIN LATERAL (
                 SELECT f.value, f.period_end FROM facts_raw f
                 WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.dimension_key = ''
-                ORDER BY f.period_end DESC, f.filed_at DESC LIMIT 1) lr ON TRUE
+                ORDER BY f.period_end DESC, f.period_start DESC, f.filed_at DESC LIMIT 1) lr ON TRUE
             LEFT JOIN LATERAL (
                 SELECT COUNT(DISTINCT f.period_end) AS n FROM facts_raw f
                 WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.value > 0
