@@ -64,14 +64,17 @@ def main():
         if r["expected_continuity"] not in (None, "") and r["expected_continuity"] != ccv:
             probs.append(f"continuity {ccv} != expected {r['expected_continuity']}")
         if r["expected_revenue"] is not None:
-            rev = latest_revenue(r["cik"])
-            if rev is None:
-                probs.append("no revenue series now")
-            elif Decimal(str(rev["value"])) != Decimal(str(r["expected_revenue"])):
-                probs.append(f"revenue {rev['value']} != expected {r['expected_revenue']}")
-            elif r["expected_period_end"] not in (None, "") and \
-                    str(rev["period_end"]) != str(r["expected_period_end"]):
-                probs.append(f"period {rev['period_end']} != expected {r['expected_period_end']}")
+            at = revenue_at(r["cik"], r["expected_period_end"])
+            if at is None:
+                probs.append(f"no quarter row for expected period {r['expected_period_end']}")
+            elif Decimal(str(at["value"])) != Decimal(str(r["expected_revenue"])):
+                probs.append(f"value at {r['expected_period_end']} is {at['value']} "
+                             f"!= adjudicated {r['expected_revenue']}")
+            latest = latest_revenue(r["cik"])
+            if latest is not None and r["expected_period_end"] not in (None, "") and \
+                    str(latest["period_end"]) < str(r["expected_period_end"]):
+                probs.append(f"latest quarter {latest['period_end']} is older than "
+                             f"adjudicated period")
         else:
             unspec += 1
         if probs:
