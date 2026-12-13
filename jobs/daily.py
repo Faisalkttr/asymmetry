@@ -43,34 +43,33 @@ def main():
     print(f"daily run {RUN_ID}")
 
     with store.conn(S.neon_dsn) as c:
-        prior = c.execute("SELECT latest_index_date d FROM pipeline_status WHERE id=1").fetchone()
-    last_ingested = prior["d"] if prior else None
-
-    # ---- 1) SEC index: ingest EVERY available day back to the last ingested one ----
-    idx_rows, probes, idx_date, idx_status = [], [], None, "NOT_PUBLISHED"
-    for back in range(0, 10):
-        d = today - timedelta(days=back)
-        if d.weekday() >= 5:
-            continue
-        if last_ingested and d <= last_ingested:
-            break
-        rows, info = sec.probe_index(d)
-        probes.append(info)
-        print(f"index {d} -> {info['status_category']} http={info['http_status']} "
-              f"bytes={info['response_bytes']} parsed={info['parsed_count']} "
-              f"{info['duration_ms']}ms {info['error_detail'][:90]}")
-        if info["status_category"] == "SUCCESS":
-            idx_rows += rows
-            idx_date = idx_date or d
-            idx_status = "SUCCESS"
-        else:
-            idx_status = info["status_category"]
-
-    with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
         active = c.execute("SELECT cik,ticker,exchange FROM companies WHERE active ORDER BY ticker").fetchall()
+        done = {r["day"] for r in c.execute(
+            "SELECT day FROM index_day_log WHERE status='SUCCESS'").fetchall()}
 
-    mine = [r for r in idx_rows if r["cik"] in known]
+    # ---- 1) SEC index: probe every weekday in the window not already SUCCESS ----
+    idx_rows, probes, day_log, idx_date, newest_status = [], [], [], None, None
+    for back in range(0, 10):
+        d = today - timedelta(days=back)
+        if d.weekday() >= 5 or d in done:
+            continue
+        rows, info = sec.probe_index(d)
+        probes.append(info)
+        if newest_status is None:
+            newest_status = info["status_category"]
+        matched = [r for r in rows if r["cik"] in known]
+        print(f"index {d} -> {info['status_category']} http={info['http_status']} "
+              f"bytes={info['response_bytes']} parsed={info['parsed_count']} "
+              f"matched={len(matched)} {info['duration_ms']}ms {info['error_detail'][:90]}")
+        if info["status_category"] == "SUCCESS":
+            idx_rows += matched
+            idx_date = max(idx_date, d) if idx_date else d
+        day_log.append((d, info["status_category"], info["parsed_count"], len(matched)))
+    # nothing probed means every weekday in the window is already ingested
+    idx_status = newest_status or "SUCCESS"
+
+    mine = idx_rows
     inserted = 0
     if mine:
         with store.conn(S.neon_dsn) as c:
@@ -81,6 +80,17 @@ def main():
                     [(r["path"].split("/")[-1].replace(".txt", ""), r["cik"], r["form"],
                       r["filed"], "https://www.sec.gov/Archives/" + r["path"]) for r in mine])
                 inserted = len(mine)
+            c.commit()
+    # mark days only after their filings are stored, so a crash is retried
+    if day_log:
+        with store.conn(S.neon_dsn) as c:
+            with c.cursor() as cur:
+                cur.executemany(
+                    """INSERT INTO index_day_log(day,status,parsed_count,inserted_count)
+                       VALUES(%s,%s,%s,%s)
+                       ON CONFLICT (day) DO UPDATE SET status=EXCLUDED.status,
+                         parsed_count=EXCLUDED.parsed_count,
+                         inserted_count=EXCLUDED.inserted_count, updated_at=now()""", day_log)
             c.commit()
     new_filing_ciks = {r["cik"] for r in mine if r["form"] in PERIODIC_FORMS}
     print(f"index days ingested: {idx_date or 'none'} · filings rows: {inserted} · "
@@ -276,9 +286,10 @@ def main():
                      VALUES(1,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                      ON CONFLICT (id) DO UPDATE SET
                        last_success_at=EXCLUDED.last_success_at,
-                       latest_index_date=COALESCE(EXCLUDED.latest_index_date,
+                       latest_index_date=GREATEST(EXCLUDED.latest_index_date,
                                                   pipeline_status.latest_index_date),
-                       latest_filing_observed=EXCLUDED.latest_filing_observed,
+                       latest_filing_observed=GREATEST(EXCLUDED.latest_filing_observed,
+                                                       pipeline_status.latest_filing_observed),
                        latest_filing_inserted=EXCLUDED.latest_filing_inserted,
                        index_status=EXCLUDED.index_status,
                        universe=EXCLUDED.universe, facts=EXCLUDED.facts,

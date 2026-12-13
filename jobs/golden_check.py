@@ -15,10 +15,21 @@ REV_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
 def _is_quarter(r):
     a = date.fromisoformat(str(r["period_start"])[:10])
     b = date.fromisoformat(str(r["period_end"])[:10])
-    return 75 <= (b - a).days + 1 <= 105
+    return 75 <= (b - a).days + 1 <= 120
+
+
+def _qr_rows(cik):
+    with store.conn(S.neon_dsn) as c:
+        return c.execute("""SELECT revenue AS value, period_start, period_end,
+                                   accession, filed AS filed_at, source
+                            FROM quarterly_revenue
+                            WHERE cik=%s AND fiscal_quarter IS NOT NULL""", (cik,)).fetchall()
 
 
 def revenue_at(cik, period_end):
+    for r in _qr_rows(cik):
+        if str(r["period_end"]) == str(period_end):
+            return r
     sel, _ = pit.facts_asof(S.neon_dsn, cik, date.today().isoformat())
     for t in REV_TAGS:
         for r in pit.series(sel, t)[0]:
@@ -28,15 +39,15 @@ def revenue_at(cik, period_end):
 
 
 def latest_revenue(cik):
+    """Newest of quarterly_revenue and raw quarters; quarterly rows win ties."""
+    rows = list(_qr_rows(cik))
     sel, _ = pit.facts_asof(S.neon_dsn, cik, date.today().isoformat())
+    rows += [r for t in REV_TAGS for r in pit.series(sel, t)[0] if _is_quarter(r)]
     best = None
-    for t in REV_TAGS:
-        for r in pit.series(sel, t)[0]:
-            if not _is_quarter(r):
-                continue
-            key = (str(r["period_end"]), str(r["period_start"]))
-            if best is None or key > (str(best["period_end"]), str(best["period_start"])):
-                best = r
+    for r in rows:
+        key = (str(r["period_end"]), str(r["period_start"]))
+        if best is None or key > (str(best["period_end"]), str(best["period_start"])):
+            best = r
     return best
 
 

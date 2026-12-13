@@ -6,8 +6,8 @@ from asymx.ingest.prices import twelvedata_eod, tiingo_eod
 
 POLICY = "universe-v1.3"
 SHELL_SIC = {"6770"}
-FUND_SIC = {"6726", "6798", "6732", "6722"}
-REIT_SIC = {"6738"}
+FUND_SIC = {"6726", "6732", "6722"}
+REIT_SIC = {"6738", "6798"}
 FUND_FORMS = {"N-CSR", "N-PORT", "N-1", "N-2", "N-3", "N-CEN"}
 ANNUAL_FORMS = {"10-K", "10-K/A", "10-KT", "10-KT/A"}
 OFFERING_FORMS = {"424B2", "424B3", "424B5", "424B7", "S-3", "S-3ASR"}
@@ -102,7 +102,8 @@ def stage_a(sub, ticker, sic, name, today):
     fl.append(_f("security_type", fatal is None, sub.get("entityType")))
 
     name_hit = any(w in (name or "").upper() for w in ("PARTNERS", "L.P.", "ROYALTY", "TRUST"))
-    if sic in REIT_SIC or (not sic and name_hit):
+    financial = bool(sic) and "6000" <= sic <= "6499"
+    if sic in REIT_SIC or (name_hit and not financial):
         fatal = fatal or ("INELIGIBLE", "REIT_LP_SPECIALIST_ROUTED", "security_type")
         warn.append("SPECIALIST_MODEL_REQUIRED")
 

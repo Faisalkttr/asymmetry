@@ -55,6 +55,15 @@ def main():
             else:
                 cf = sec.companyfacts(r["cik"])
                 b = universe.stage_b(cf, today)
+                # refresh before the price cap, so a skipped company still updates
+                if not b[2]:
+                    store.write_quarterly(S.neon_dsn, r["cik"], quarterly.quarterly_series(cf))
+                    with store.conn(S.neon_dsn) as c:
+                        c.execute("""UPDATE companies SET reporting_continuity=%s,
+                                     operating_start_q=%s WHERE cik=%s""",
+                                  (b[3]["status"], str(b[3]["start"]), r["cik"]))
+                        c.commit()
+                    refreshed += 1
                 if b[2]:
                     res = universe.assemble(r["cik"], today, a, b, EMPTY_C)
                 elif price_used >= PRICE_COMPANY_CAP:
@@ -67,17 +76,6 @@ def main():
                     res = universe.assemble(r["cik"], today, a, b, cc)
 
             _screen(S.neon_dsn, res, today)
-
-            # keep continuity labels and quarterly_revenue current on the new logic
-            if cf is not None and not a[2] and not b[2]:
-                series = quarterly.quarterly_series(cf)
-                store.write_quarterly(S.neon_dsn, r["cik"], series)
-                with store.conn(S.neon_dsn) as c:
-                    c.execute("""UPDATE companies SET reporting_continuity=%s,
-                                 operating_start_q=%s WHERE cik=%s""",
-                              (b[3]["status"], str(b[3]["start"]), r["cik"]))
-                    c.commit()
-                refreshed += 1
 
             if res.status == "INELIGIBLE":
                 store.set_active(S.neon_dsn, r["cik"], False)

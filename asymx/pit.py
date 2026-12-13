@@ -15,8 +15,8 @@ INSTANT_TAGS = frozenset({
     "RevenueRemainingPerformanceObligation",
 })
 
-QUARTER = (75, 105)
-DUR_CLASSES = (QUARTER, (165, 200), (255, 295), (350, 380))
+QUARTER = (75, 120)
+DUR_CLASSES = (QUARTER, (165, 200), (245, 295), (350, 380))
 
 
 def _dec(v):

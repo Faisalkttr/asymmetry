@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 REV_TAGS = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
             "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"]
-DUR = ((75, 105, "quarter"), (165, 200, "half"), (255, 295, "ninemo"), (350, 380, "annual"))
+DUR = ((75, 120, "quarter"), (165, 200, "half"), (245, 295, "ninemo"), (350, 380, "annual"))
 GAP_FLAG_DAYS = 35          # contiguous quarters gap 1 day; ONE missing quarter ~90
 RECENT_WINDOW = 12          # status looks only at the last 12 quarters
 
