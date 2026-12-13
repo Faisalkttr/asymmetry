@@ -1,3 +1,5 @@
+"""Step 0 re-ingest into facts_raw only. SEC-only, zero price credits, idempotent.
+No reference to the dropped legacy facts table."""
 import os, sys, uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
@@ -11,7 +13,7 @@ def main():
     with store.conn(S.neon_dsn) as c:
         targets = c.execute("""SELECT DISTINCT c.cik, c.ticker FROM companies c
                                WHERE c.active
-                                  OR EXISTS (SELECT 1 FROM facts f WHERE f.cik=c.cik)
+                                  OR EXISTS (SELECT 1 FROM facts_raw f WHERE f.cik=c.cik)
                                ORDER BY c.ticker""").fetchall()
     print(f"STEP 0 fact repair · run {run_id} · {len(targets)} companies · SEC only, no price credits")
 
@@ -47,12 +49,15 @@ def main():
         d = c.execute("""SELECT COUNT(*) n FROM (
                            SELECT source_context_hash FROM facts_raw
                            GROUP BY source_context_hash HAVING COUNT(DISTINCT value) > 1) t""").fetchone()["n"]
-        old = c.execute("SELECT COUNT(*) n FROM facts").fetchone()["n"]
         dur = c.execute("SELECT COUNT(period_start) n FROM facts_raw").fetchone()["n"]
+        sh = c.execute("""SELECT COUNT(*) n FROM facts_raw
+                          WHERE tag='EntityCommonStockSharesOutstanding'""").fetchone()["n"]
     print(f"\nfacts_raw rows: {n:,}   with duration recorded: {dur:,}")
-    print(f"legacy lossy facts rows (untouched, forensic): {old:,}")
+    print(f"cover-page share observations now stored: {sh:,}")
     print(f"contexts holding contradictory values: {d}")
     print(f"run_id for audit: {run_id}")
+    print("NOTE: inserted>0 on a tag-expansion run is expected; idempotency is judged "
+          "only between runs with identical source counts (verify_step0 item 5).")
 
 
 if __name__ == "__main__":
