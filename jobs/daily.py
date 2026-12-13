@@ -10,6 +10,7 @@ from asymx.ingest.fred import SERIES, fetch_vintage
 RUN_ID = uuid.uuid4().hex[:12]
 EMPTY_B = ([], [], None, {})
 EMPTY_C = ([], [], None, {})
+PERIODIC_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT", "10-KT/A")
 
 
 def _env_int(name, default):
@@ -31,27 +32,7 @@ def _screen(dsn, res, today):
                      universe.review_days(res.status, res.reason_code), today)
 
 
-def _write_quarterly(dsn, cik, series):
-    rows = [(cik, s["fiscal_year"], s["fiscal_quarter"], s["value"],
-             s["period_start"], s["period_end"], s.get("accession"),
-             s.get("filed"), s.get("source"))
-            for s in series if s.get("fiscal_quarter")]
-    if not rows:
-        return 0
-    years = sorted({r[1] for r in rows})
-    with store.conn(dsn) as c:
-        c.execute("DELETE FROM quarterly_revenue WHERE cik=%s AND fiscal_year = ANY(%s)",
-                  (cik, years))
-        with c.cursor() as cur:
-            cur.executemany("""INSERT INTO quarterly_revenue(cik,fiscal_year,fiscal_quarter,
-                                 revenue,period_start,period_end,accession,filed,source)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
-        c.commit()
-    return len(rows)
-
-
 def _ingest_facts(dsn, cik, ticker, cf, today):
-    """facts_raw only. The legacy lossy table has been dropped."""
     payload = raw_fact_rows(cik, cf)
     return facts_store.ingest_company(dsn, cik, ticker, payload, f"daily-{today}-{RUN_ID}")
 
@@ -61,21 +42,29 @@ def main():
     sec = SEC(S.sec_ua)
     print(f"daily run {RUN_ID}")
 
-    # ---- 1) SEC daily index — instrumented, multi-filename ----
+    with store.conn(S.neon_dsn) as c:
+        prior = c.execute("SELECT latest_index_date d FROM pipeline_status WHERE id=1").fetchone()
+    last_ingested = prior["d"] if prior else None
+
+    # ---- 1) SEC index: ingest EVERY available day back to the last ingested one ----
     idx_rows, probes, idx_date, idx_status = [], [], None, "NOT_PUBLISHED"
     for back in range(0, 10):
         d = today - timedelta(days=back)
         if d.weekday() >= 5:
             continue
+        if last_ingested and d <= last_ingested:
+            break
         rows, info = sec.probe_index(d)
         probes.append(info)
         print(f"index {d} -> {info['status_category']} http={info['http_status']} "
               f"bytes={info['response_bytes']} parsed={info['parsed_count']} "
               f"{info['duration_ms']}ms {info['error_detail'][:90]}")
         if info["status_category"] == "SUCCESS":
-            idx_rows, idx_date, idx_status = rows, d, "SUCCESS"
-            break
-        idx_status = info["status_category"]
+            idx_rows += rows
+            idx_date = idx_date or d
+            idx_status = "SUCCESS"
+        else:
+            idx_status = info["status_category"]
 
     with store.conn(S.neon_dsn) as c:
         known = {r["cik"] for r in c.execute("SELECT cik FROM companies").fetchall()}
@@ -93,7 +82,9 @@ def main():
                       r["filed"], "https://www.sec.gov/Archives/" + r["path"]) for r in mine])
                 inserted = len(mine)
             c.commit()
-    new_filing_ciks = {r["cik"] for r in mine if r["form"] in ("10-K", "10-Q")}
+    new_filing_ciks = {r["cik"] for r in mine if r["form"] in PERIODIC_FORMS}
+    print(f"index days ingested: {idx_date or 'none'} · filings rows: {inserted} · "
+          f"periodic filers to refresh: {len(new_filing_ciks)}")
 
     with store.conn(S.neon_dsn) as c:
         with c.cursor() as cur:
@@ -145,7 +136,7 @@ def main():
                     reason_code="FELL_BELOW_RETENTION_FLOOR", stage="retention")
                 _screen(S.neon_dsn, res, today)
 
-    # ---- 3) candidate queue: never-screened first, then due rechecks ----
+    # ---- 3) candidate queue ----
     n_active = len(active)
     if n_active >= S.universe_size:
         print(f"universe at target ({n_active}/{S.universe_size}) — maintenance only")
@@ -186,7 +177,7 @@ def main():
         n = store.set_sic_many(S.neon_dsn, [(v, k) for k, v in sic_by_cik.items()])
         print(f"sic refreshed for {n} scanned companies")
 
-    # ---- 4) Stage C — paced, only A+B-eligible ----
+    # ---- 4) Stage C ----
     budget = max(S.price_budget - len(refresh_tickers), 0)
     print(f"stage C: {len(pass1)} eligible, budget {budget}, scan cap {SCAN_CAP}")
     for (r, a, b, cf) in pass1[:budget]:
@@ -198,10 +189,10 @@ def main():
             if res.qualified:
                 store.set_active(S.neon_dsn, r["cik"], True)
                 rec = _ingest_facts(S.neon_dsn, r["cik"], r["ticker"], cf, today)
-                _write_quarterly(S.neon_dsn, r["cik"], b[3]["series"])
+                store.write_quarterly(S.neon_dsn, r["cik"], b[3]["series"])
                 print(f"promoted {r['ticker']}: facts src={rec['source_count']} "
                       f"ins={rec['inserted_count']} dedup={rec['dedup_exact_count']} "
-                      f"reconciled={rec['reconciled']}")
+                      f"reconciled={rec['reconciled']} quarters={len(b[3]['series'])}")
                 with store.conn(S.neon_dsn) as c:
                     c.execute("""UPDATE companies SET reporting_continuity=%s,
                                  operating_start_q=%s, security_class=%s, sic=%s
@@ -217,14 +208,14 @@ def main():
         if n_active >= S.universe_size:
             break
 
-    # ---- 5) facts + quarterly refresh for active companies with new periodic filings ----
+    # ---- 5) facts + quarterly refresh (amendments included) ----
     for r in active:
         if r["cik"] in new_filing_ciks:
             try:
                 cf = sec.companyfacts(r["cik"])
                 rec = _ingest_facts(S.neon_dsn, r["cik"], r["ticker"], cf, today)
                 series = quarterly.quarterly_series(cf)
-                _write_quarterly(S.neon_dsn, r["cik"], series)
+                store.write_quarterly(S.neon_dsn, r["cik"], series)
                 print(f"facts+quarterly refreshed {r['ticker']}: "
                       f"src={rec['source_count']} ins={rec['inserted_count']} "
                       f"dedup={rec['dedup_exact_count']} reconciled={rec['reconciled']}")
@@ -246,7 +237,7 @@ def main():
     print(f"active companies still missing SIC: {nosic}")
     print(f"quarterly_revenue rows: {nqr:,}")
 
-    # ---- 7) macro — best effort ----
+    # ---- 7) macro ----
     macro_rows, notes = [], []
     for sid in SERIES:
         try:
