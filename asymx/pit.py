@@ -1,12 +1,5 @@
-"""Immutable point-in-time fact selection.
-
-Economic identity: (taxonomy, tag, unit, period_start, period_end, dimension_key)
-Selection: latest filed_at, then accession, then raw_fact_id. Values are Decimal.
-
-Continuity detection uses DURATION CLASSES, not start-date sharing. The earlier
-shared-anchor rule false-flagged the earliest annual period of every company and
-every non-calendar fiscal year.
-"""
+"""Immutable point-in-time fact selection. Pure selection, Decimal values.
+Continuity via duration classes; (fy, fp) is NOT sufficient for fresh-start entities."""
 from datetime import date
 from decimal import Decimal
 
@@ -16,8 +9,10 @@ INSTANT_TAGS = frozenset({
     "CashAndCashEquivalentsAtCarryingValue", "LongTermDebtNoncurrent", "LongTermDebtCurrent",
     "DebtCurrent", "OperatingLeaseLiability", "AccountsReceivableNetCurrent", "InventoryNet",
     "AssetsCurrent", "LiabilitiesCurrent", "StockholdersEquity",
-    "CommonStockSharesOutstanding", "ContractWithCustomerLiabilityCurrent",
-    "ContractWithCustomerLiabilityNoncurrent", "RevenueRemainingPerformanceObligation",
+    "CommonStockSharesOutstanding",
+    "EntityCommonStockSharesOutstanding",   # dei cover page — no period_start by design
+    "ContractWithCustomerLiabilityCurrent", "ContractWithCustomerLiabilityNoncurrent",
+    "RevenueRemainingPerformanceObligation",
 })
 
 QUARTER = (75, 105)
@@ -103,11 +98,6 @@ def _concept(selected, tag, unit, dimension_key):
 
 
 def period_anomalies(selected, tag, unit="USD", dimension_key=""):
-    """Two rules, both duration-based:
-      1. NON_STANDARD_DURATION — length fits no fiscal class (e.g. 5d, 40d stubs).
-      2. SUCCESSOR_STUB_SUSPECTED — shares period_end with a longer period but is not
-         a standalone quarter (e.g. BTU 2016-04-13..2016-12-31, 263d).
-    Normal annual, 53-week, and non-calendar fiscal years are NOT flagged."""
     obs = [o for o in _concept(selected, tag, unit, dimension_key) if o.get("period_start")]
     by_end = {}
     for o in obs:
