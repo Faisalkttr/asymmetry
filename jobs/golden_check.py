@@ -18,37 +18,30 @@ def _is_quarter(r):
     return 75 <= (b - a).days + 1 <= 120
 
 
-def _qr_rows(cik):
+def _candidates(cik):
+    """quarterly_revenue (labelled, possibly stale) + raw PIT quarters (possibly
+    amended), reconciled by filing date so a later amendment wins."""
     with store.conn(S.neon_dsn) as c:
-        return c.execute("""SELECT revenue AS value, period_start, period_end,
-                                   accession, filed AS filed_at, source
-                            FROM quarterly_revenue
-                            WHERE cik=%s AND fiscal_quarter IS NOT NULL""", (cik,)).fetchall()
+        table = [dict(r, tag="quarterly_revenue") for r in c.execute(
+            """SELECT revenue AS value, period_start, period_end, accession,
+                      filed AS filed_at, source
+               FROM quarterly_revenue
+               WHERE cik=%s AND fiscal_quarter IS NOT NULL""", (cik,)).fetchall()]
+    sel, _ = pit.facts_asof(S.neon_dsn, cik, date.today().isoformat())
+    raw = [dict(r, tag=t) for t in REV_TAGS for r in pit.series(sel, t)[0] if _is_quarter(r)]
+    return pit.merge_observations(table + raw)
 
 
 def revenue_at(cik, period_end):
-    for r in _qr_rows(cik):
+    for r in _candidates(cik):
         if str(r["period_end"]) == str(period_end):
             return r
-    sel, _ = pit.facts_asof(S.neon_dsn, cik, date.today().isoformat())
-    for t in REV_TAGS:
-        for r in pit.series(sel, t)[0]:
-            if str(r["period_end"]) == str(period_end) and _is_quarter(r):
-                return r
     return None
 
 
 def latest_revenue(cik):
-    """Newest of quarterly_revenue and raw quarters; quarterly rows win ties."""
-    rows = list(_qr_rows(cik))
-    sel, _ = pit.facts_asof(S.neon_dsn, cik, date.today().isoformat())
-    rows += [r for t in REV_TAGS for r in pit.series(sel, t)[0] if _is_quarter(r)]
-    best = None
-    for r in rows:
-        key = (str(r["period_end"]), str(r["period_start"]))
-        if best is None or key > (str(best["period_end"]), str(best["period_start"])):
-            best = r
-    return best
+    return max(_candidates(cik),
+               key=lambda r: (str(r["period_end"]), str(r["period_start"])), default=None)
 
 
 def main():

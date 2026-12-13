@@ -1,6 +1,10 @@
 """Fiscal-quarter construction keyed by ACTUAL period dates.
 
-Frames come from the YTD ladder sharing one period_start. Fiscal-year labels:
+Duration classes allow for 12/13/16/17-week quarters and 52/53-week years.
+Frames come from the YTD ladder sharing one period_start. A reported quarter that
+chains from the previous slot is accepted without a YTD anchor, and a missing
+intermediate anchor is replaced by the sum of the preceding quarters
+(Q4 = annual - Q1 - Q2 - Q3 when there is no 9M). Fiscal-year labels:
 - with an annual anchor: year of the annual period_end
 - in-progress (no annual yet): year of Q1 end, +1 when Q1 ends after the company's
   established fiscal-year-end month (non-calendar and 52/53-week fiscal years)
@@ -13,7 +17,7 @@ from datetime import date, timedelta
 
 REV_TAGS = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
             "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"]
-DUR = ((75, 120, "quarter"), (165, 200, "half"), (245, 295, "ninemo"), (350, 380, "annual"))
+DUR = ((75, 120, "quarter"), (165, 210, "half"), (245, 295, "ninemo"), (350, 380, "annual"))
 GAP_FLAG_DAYS = 35          # contiguous quarters gap 1 day; ONE missing quarter ~90
 RECENT_WINDOW = 12          # status looks only at the last 12 quarters
 
@@ -101,24 +105,30 @@ def quarterly_series(cf):
         slots = {1: _slot(q1, "reported")}
         consumed.add((q1["start"], q1["end"]))
         for n in (2, 3, 4):
-            anchor, prevA = anchors[n], anchors[n - 1]
-            if not anchor:
-                continue
+            anchor, prevA, prev = anchors[n], anchors[n - 1], slots.get(n - 1)
             rep = None
-            if slots.get(n - 1):
-                want = (_pd(slots[n - 1]["end"]) + timedelta(days=1)).isoformat()
+            if prev:
+                want = (_pd(prev["end"]) + timedelta(days=1)).isoformat()
                 rep = next((o for o in allp
                             if o["cls"] == "quarter" and o["start"] == want
-                            and o["end"] == anchor["end"]
+                            and (anchor is None or o["end"] == anchor["end"])
                             and (o["start"], o["end"]) not in consumed), None)
             if rep:
                 slots[n] = _slot(rep, "reported")
                 consumed.add((rep["start"], rep["end"]))
-            elif prevA and _pd(anchor["end"]) > _pd(prevA["end"]):
-                slots[n] = dict(value=anchor["val"] - prevA["val"],
-                                start=(_pd(prevA["end"]) + timedelta(days=1)).isoformat(),
-                                end=anchor["end"], source=f"derived_Q{n}",
-                                accn=anchor.get("accn"), filed=anchor.get("filed"))
+                continue
+            if not anchor or not prev or _pd(anchor["end"]) <= _pd(prev["end"]):
+                continue
+            if prevA:
+                base = prevA["val"]
+            elif all(k in slots for k in range(1, n)):
+                base = sum(slots[k]["value"] for k in range(1, n))
+            else:
+                continue
+            slots[n] = dict(value=anchor["val"] - base,
+                            start=(_pd(prev["end"]) + timedelta(days=1)).isoformat(),
+                            end=anchor["end"], source=f"derived_Q{n}",
+                            accn=anchor.get("accn"), filed=anchor.get("filed"))
         for n in sorted(slots):
             s = slots[n]
             out.append(dict(fiscal_year=fy, fiscal_quarter=f"Q{n}", value=s["value"],

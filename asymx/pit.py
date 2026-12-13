@@ -16,7 +16,7 @@ INSTANT_TAGS = frozenset({
 })
 
 QUARTER = (75, 120)
-DUR_CLASSES = (QUARTER, (165, 200), (245, 295), (350, 380))
+DUR_CLASSES = (QUARTER, (165, 210), (245, 295), (350, 380))
 
 
 def _dec(v):
@@ -137,3 +137,20 @@ def filter_continuity(selected, seg_by_fy_fp):
         return selected
     return {k: o for k, o in selected.items()
             if (o.get("fy"), o.get("fp")) in seg_by_fy_fp}
+
+
+def merge_observations(cands):
+    """Latest-filed observation per (period_start, period_end).
+
+    Used to reconcile quarterly_revenue (derived, possibly stale) with raw PIT
+    observations (possibly amended). On equal filing dates the raw observation wins,
+    because the table is derived from it. Returns one row per period.
+    """
+    by_period = {}
+    for r in cands:
+        k = (_s(r.get("period_start")), _s(r.get("period_end")))
+        key = (_s(r.get("filed_at")), 1 if r.get("raw_fact_id") else 0)
+        cur = by_period.get(k)
+        if cur is None or key > (_s(cur.get("filed_at")), 1 if cur.get("raw_fact_id") else 0):
+            by_period[k] = r
+    return list(by_period.values())

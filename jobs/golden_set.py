@@ -32,24 +32,19 @@ def _is_quarter(r):
 
 def _qr_rows(cik):
     with store.conn(S.neon_dsn) as c:
-        return c.execute("""SELECT revenue AS value, period_start, period_end,
-                                   accession, filed AS filed_at, source
-                            FROM quarterly_revenue
-                            WHERE cik=%s AND fiscal_quarter IS NOT NULL""", (cik,)).fetchall()
+        return [dict(r, tag="quarterly_revenue") for r in c.execute(
+            """SELECT revenue AS value, period_start, period_end, accession,
+                      filed AS filed_at, source
+               FROM quarterly_revenue
+               WHERE cik=%s AND fiscal_quarter IS NOT NULL""", (cik,)).fetchall()]
 
 
 def latest_revenue(sel, cik):
-    """Latest quarter from quarterly_revenue (includes derived Q4) or raw facts.
-    Both are compared, so stale quarterly rows cannot hide a newer filing."""
-    rows = [dict(r, tag="quarterly_revenue") for r in _qr_rows(cik)]
-    for t in REV_TAGS:
-        rows += [dict(r, tag=t) for r in pit.series(sel, t)[0] if _is_quarter(r)]
-    best = None
-    for r in rows:
-        key = (str(r["period_end"]), str(r["period_start"]))
-        if best is None or key > (str(best["period_end"]), str(best["period_start"])):
-            best = r
-    return best
+    """Reconciled latest standalone quarter: derived Q4 from the table, amended
+    values from raw, whichever was filed later for the same period."""
+    raw = [dict(r, tag=t) for t in REV_TAGS for r in pit.series(sel, t)[0] if _is_quarter(r)]
+    merged = pit.merge_observations(_qr_rows(cik) + raw)
+    return max(merged, key=lambda r: (str(r["period_end"]), str(r["period_start"])), default=None)
 
 
 def latest_shares(sel):
@@ -72,7 +67,7 @@ def buckets():
         SELECT DISTINCT c.cik, c.ticker FROM companies c JOIN facts_raw f ON f.cik=c.cik
         WHERE c.active AND f.period_start IS NOT NULL
           AND (f.period_end - f.period_start + 1) NOT BETWEEN 75 AND 120
-          AND (f.period_end - f.period_start + 1) NOT BETWEEN 165 AND 200
+          AND (f.period_end - f.period_start + 1) NOT BETWEEN 165 AND 210
           AND (f.period_end - f.period_start + 1) NOT BETWEEN 245 AND 295
           AND (f.period_end - f.period_start + 1) NOT BETWEEN 350 AND 380
         LIMIT 5""")]

@@ -121,7 +121,7 @@ def test_lone_quarter_mix_labels_only_fiscal_start_months():
     by = {r["period_start"]: r for r in Q.quarterly_series(cf)}
     assert len(by) == 3
     assert by["2019-01-01"]["fiscal_quarter"] == "Q1"
-    assert by["2019-04-01"]["fiscal_quarter"] is None
+    assert by["2019-04-01"]["fiscal_quarter"] == "Q2"   # chains from the Jan-anchored Q1
     assert by["2020-01-01"]["fiscal_quarter"] == "Q1"
 
 
@@ -150,3 +150,40 @@ def test_continuity_and_counts_use_dates_not_labels():
     assert status == "spac_successor" and start == "2020-01-01"
     rep, pos = Q.counts(s, seg, start)
     assert rep == 2 and pos == 2
+
+
+def test_chaining_reported_quarters_labelled_without_ytd_anchor():
+    cf = _cf([
+        _e(100, "2026-01-01", "2026-03-31", "2026-05-01", "C1"),
+        _e(110, "2026-04-01", "2026-06-30", "2026-08-01", "C2"),
+        _e(120, "2026-07-01", "2026-09-30", "2026-11-01", "C3"),
+    ])
+    by = {r["fiscal_quarter"]: r for r in Q.quarterly_series(cf) if r["fiscal_quarter"]}
+    assert by["Q2"]["value"] == 110 and by["Q2"]["source"] == "reported"
+    assert by["Q3"]["value"] == 120 and by["Q3"]["source"] == "reported"
+
+
+def test_q4_derived_from_annual_minus_three_quarters_when_no_ninemonth():
+    cf = _cf([
+        _e(100, "2026-01-01", "2026-03-31", "2026-05-01", "D1"),
+        _e(110, "2026-04-01", "2026-06-30", "2026-08-01", "D2"),
+        _e(120, "2026-07-01", "2026-09-30", "2026-11-01", "D3"),
+        _e(460, "2026-01-01", "2026-12-31", "2027-03-01", "D4", "10-K", 2026, "FY"),
+    ])
+    q4 = [r for r in Q.quarterly_series(cf)
+          if (r["fiscal_year"], r["fiscal_quarter"]) == (2026, "Q4")][0]
+    assert q4["value"] == 130
+    assert q4["period_start"] == "2026-10-01" and q4["period_end"] == "2026-12-31"
+
+
+def test_twenty_nine_week_half_is_recognised():
+    """17+12 weeks = 203 days; previously dropped, losing Q2 and Q3."""
+    assert Q._cls(203) == "half"
+    cf = _cf([
+        _e(170, "2026-01-04", "2026-05-02", "2026-06-01", "E1"),   # 17 weeks
+        _e(290, "2026-01-04", "2026-07-25", "2026-09-01", "E2"),   # 203-day half
+        _e(410, "2026-01-04", "2026-10-17", "2026-12-01", "E3"),   # 287-day 9M
+    ])
+    by = {r["fiscal_quarter"]: r for r in Q.quarterly_series(cf) if r["fiscal_quarter"]}
+    assert by["Q2"]["value"] == 120
+    assert by["Q3"]["value"] == 120
