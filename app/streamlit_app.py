@@ -262,11 +262,13 @@ def universe_rows():
             LEFT JOIN LATERAL (
                 SELECT f.value, f.period_end FROM facts_raw f
                 WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.dimension_key = ''
+                  AND (f.period_end - f.period_start + 1) BETWEEN 75 AND 105
                 ORDER BY f.period_end DESC, f.period_start DESC, f.filed_at DESC LIMIT 1) lr ON TRUE
             LEFT JOIN LATERAL (
                 SELECT COUNT(DISTINCT f.period_end) AS n FROM facts_raw f
                 WHERE f.cik = c.cik AND f.tag = ANY(%s) AND f.value > 0
-                  AND f.dimension_key = '') q ON TRUE
+                  AND f.dimension_key = ''
+                  AND (f.period_end - f.period_start + 1) BETWEEN 75 AND 105) q ON TRUE
             WHERE c.active ORDER BY c.ticker""", (tags, tags))
         LAST_ERROR = ""
         return d, True
