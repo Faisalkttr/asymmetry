@@ -14,8 +14,7 @@ from asymx.config import S
 from asymx import store
 from asymx.factors import _ttm_from_quarters, FactorPoint
 
-TICKERS = ["CIFR", "HLF", "GCO", "GME", "FUBO",
-           "CYTK", "FRHC", "CZFS", "CFFI", "DIA", "DSU"]
+TICKERS = ["AGNT", "GDYN", "HASI"]
 
 SECTOR = {"20": "Food", "28": "Chemicals/Pharma", "35": "Industrial/Machinery",
           "36": "Electronics", "37": "Transportation Eq", "38": "Instruments",
