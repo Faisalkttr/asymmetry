@@ -1,6 +1,15 @@
 """Re-derive each adjudicated golden-set company; fail on drift.
-Compares status, continuity, and latest revenue/period when expected values exist.
-Blank expected fields are reported as unspecified, never silently skipped."""
+
+Compares the stored value FOR THE ADJUDICATED PERIOD (not the latest quarter), so a
+newer filing on a *different* period does not create false drift. quarterly_revenue
+(labelled, possibly stale) and raw PIT observations (possibly amended) are reconciled
+by filing date via pit.merge_observations, so a later amendment always wins for the
+same period. A genuine restatement of an adjudicated figure produces DRIFT and a
+non-zero exit code by design — that is the signal for a human to re-adjudicate.
+
+golden_check is a verification job, not a push gate: schedule it after the pipeline
+plus manual dispatch, so a legitimate restatement does not block unrelated commits.
+"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date
@@ -19,8 +28,8 @@ def _is_quarter(r):
 
 
 def _candidates(cik):
-    """quarterly_revenue (labelled, possibly stale) + raw PIT quarters (possibly
-    amended), reconciled by filing date so a later amendment wins."""
+    """Labelled quarters from quarterly_revenue plus raw PIT quarters, merged by
+    filing date so an amendment always beats a stale derived row for the same period."""
     with store.conn(S.neon_dsn) as c:
         table = [dict(r, tag="quarterly_revenue") for r in c.execute(
             """SELECT revenue AS value, period_start, period_end, accession,
@@ -33,6 +42,7 @@ def _candidates(cik):
 
 
 def revenue_at(cik, period_end):
+    """Value of the reconciled quarter whose period_end matches the adjudicated period."""
     for r in _candidates(cik):
         if str(r["period_end"]) == str(period_end):
             return r
@@ -53,6 +63,7 @@ def main():
     if not rows:
         print(f"golden_check: no adjudicated rows yet ({pending} awaiting verdicts).")
         return
+
     bad = unspec = 0
     for r in rows:
         with store.conn(S.neon_dsn) as c:
@@ -63,16 +74,22 @@ def main():
         cs = st["status"] if st else None
         ccv = cc["reporting_continuity"] if cc else None
         probs = []
+
         if r["expected_status"] not in (None, "") and r["expected_status"] != cs:
             probs.append(f"status {cs} != expected {r['expected_status']}")
         if r["expected_continuity"] not in (None, "") and r["expected_continuity"] != ccv:
             probs.append(f"continuity {ccv} != expected {r['expected_continuity']}")
+
         if r["expected_revenue"] is not None:
             at = revenue_at(r["cik"], r["expected_period_end"])
             if at is None:
                 probs.append(f"no quarter row for expected period {r['expected_period_end']}")
             elif Decimal(str(at["value"])) != Decimal(str(r["expected_revenue"])):
-                probs.append(f"value at {r['expected_period_end']} is {at['value']} "
+                prov = (f"tag={at.get('tag')} accn={at.get('accession')} "
+                        f"filed={str(at.get('filed_at'))[:10]}")
+                if at.get("source"):
+                    prov += f" source={at['source']}"
+                probs.append(f"value at {r['expected_period_end']} is {at['value']} ({prov}) "
                              f"!= adjudicated {r['expected_revenue']}")
             latest = latest_revenue(r["cik"])
             if latest is not None and r["expected_period_end"] not in (None, "") and \
@@ -81,10 +98,13 @@ def main():
                              f"adjudicated period")
         else:
             unspec += 1
+
         if probs:
             bad += 1
             print(f"DRIFT {r['ticker']} [{r['bucket']}]: " + "; ".join(probs))
-    print(f"golden_check: {len(rows)} adjudicated, {bad} drifted, {unspec} with unspecified revenue")
+
+    print(f"golden_check: {len(rows)} adjudicated, {bad} drifted, "
+          f"{unspec} with unspecified revenue, {pending} pending")
     if bad:
         raise SystemExit(1)
 
