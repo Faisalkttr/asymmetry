@@ -1,4 +1,4 @@
-name: provenance            # or coverage_bias
+name: coverage_bias
 on: [workflow_dispatch]
 jobs:
   run:
@@ -9,6 +9,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/provenance.py     # or jobs/coverage_bias.py
+      - run: python -u jobs/coverage_bias.py
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage_bias_report
+          path: coverage_bias_report.txt
+          retention-days: 7
