@@ -157,7 +157,8 @@ def main():
                 SELECT cik,ticker,name,sic,exchange FROM companies
                 WHERE NOT active
                   AND (next_review_at IS NULL OR next_review_at <= %s)
-                ORDER BY (screened_on IS NULL) DESC, ticker""", (today,)).fetchall()
+                ORDER BY (screened_on IS NULL OR screen_status='SCREENED') DESC, md5(cik)""",
+                (today,)).fetchall()
         print(f"candidate queue: {len(cands)} due (never-screened first)")
 
     sic_by_cik = {}

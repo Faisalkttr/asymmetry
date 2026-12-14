@@ -56,9 +56,10 @@ def main():
         bar = "#" * int(40 * r["scr"] / max_scr)
         out(f"  {r['l']}  {r['scr']:>5}/{r['pool']:<5} {bar}")
 
-    out("\nDISCLOSURE: the candidate queue orders (screened_on IS NULL) DESC, ticker,")
-    out("so the screened slice is an alphabetical prefix of the pool, and the active")
-    out("universe is drawn from it. This is NOT a representative sample. Phase 2 peer")
+    out("\nDISCLOSURE: up to 2026-12-14 the candidate queue was ordered by ticker, so the")
+    out("earlier screened slice is an alphabetical prefix of the pool, and the active")
+    out("universe was largely drawn from it. New screening is ordered by md5(cik).")
+    out("The active universe is NOT a representative sample. Phase 2 peer")
     out("normalization must state this limitation; record it in the decision log.")
 
     # Write the report to a file for the workflow artifact upload.
