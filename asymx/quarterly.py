@@ -1,14 +1,14 @@
 """Fiscal-quarter construction keyed by ACTUAL period dates.
 
-Tag-preference rule (fix 1): prefer the `Revenues` tag when present; fall back to
-the primary (most-observed) tag only when `Revenues` is absent. Derivation
-(Q4 = annual − 9M, etc.) proceeds ONLY when all quarters share the anchor's tag —
-never subtracts one revenue concept from another. Where tags differ, Q4 is left
-empty. This is a rule of thumb; if a company reports no `Revenues` tag, a
-component tag is still used.
+Tag preference (fix 1): prefer `Revenues`; fall back to the most-observed tag.
+Derivation proceeds ONLY when all inputs share the anchor's tag — never subtract one
+revenue concept from another.
 
-Duration classes are week-multiple aware: 12/13/16/17-week quarters, 24–30-week
-halves, 36–42-week nine-months, 52/53-week years.
+Option A: a refused derivation emits a CONCEPT HOLE row (value=None,
+source='concept_hole', reason='MIXED_CONCEPT_Q4'). Holes are periods the company DID
+report but we decline to combine. continuity() counts them as present for gap
+detection, so `reporting_continuity` stays truthful; counts() and labelled-quarter
+consumers ignore them. The limitation is carried separately in data_quality_flags.
 """
 from collections import Counter
 from datetime import date, timedelta
@@ -76,7 +76,6 @@ def quarterly_series(cf):
             qc[o["tag"]] = qc.get(o["tag"], 0) + 1
     primary = max(qc, key=qc.get) if qc else REV_TAGS[0]
     per = {}
-    # Sort: prefer Revenues > primary tag > other tags (fix 1)
     for o in sorted(obs, key=lambda o: (o["tag"] != "Revenues", o["tag"] != primary)):
         per.setdefault((o["start"], o["end"]), o)
     allp = list(per.values())
@@ -125,13 +124,18 @@ def quarterly_series(cf):
                 base = sum(slots[k]["value"] for k in range(1, n))
             else:
                 continue
-            # Tag-consistency check (fix 1): never subtract one concept from another
             used = {prevA["tag"]} if prevA else {slots[k]["tag"] for k in range(1, n)}
+            h_start = (_pd(prev["end"]) + timedelta(days=1)).isoformat()
             if used != {anchor["tag"]}:
+                # Option A: the company reported this period; we refuse to mix concepts.
+                out.append(dict(fiscal_year=fy, fiscal_quarter=None, value=None,
+                                period_start=h_start, period_end=anchor["end"],
+                                source="concept_hole", reason="MIXED_CONCEPT_Q4",
+                                accession=anchor.get("accn"), filed=anchor.get("filed"),
+                                tag=anchor["tag"]))
                 continue
             slots[n] = dict(value=anchor["val"] - base, tag=anchor["tag"],
-                            start=(_pd(prev["end"]) + timedelta(days=1)).isoformat(),
-                            end=anchor["end"], source=f"derived_Q{n}",
+                            start=h_start, end=anchor["end"], source=f"derived_Q{n}",
                             accn=anchor.get("accn"), filed=anchor.get("filed"))
 
         for n in sorted(slots):
@@ -152,6 +156,8 @@ def quarterly_series(cf):
 
 
 def continuity(series):
+    """Reporting continuity. Concept holes count as PRESENT — the company filed;
+    only genuine absence of reporting is a discontinuity."""
     qs = [r for r in series if r.get("value") is not None]
     if not qs:
         return ("no_history", None, 1)
@@ -166,7 +172,7 @@ def continuity(series):
         nz = next((r for r in qs if r["value"] > 0), None)
         status = "spac_successor"
         start = nz["period_start"] if nz else None
-    recent = qs[-RECENT_WINDOW:]
+    recent = series[-RECENT_WINDOW:]
     for a, b in zip(recent, recent[1:]):
         if (_pd(b["period_start"]) - _pd(a["period_end"])).days > GAP_FLAG_DAYS:
             status = "unknown_discontinuity"
@@ -175,7 +181,8 @@ def continuity(series):
 
 
 def counts(series, seg, start):
-    rows = [r for r in series if not start or r["period_start"] >= start]
+    rows = [r for r in series
+            if r.get("value") is not None and (not start or r["period_start"] >= start)]
     reported = len(rows)
     positive = sum(1 for r in rows if (r["value"] or 0) > 0)
     return reported, positive
