@@ -4,8 +4,12 @@ from decimal import Decimal
 from asymx.factors import _ttm_from_quarters, _cap, FactorPoint
 
 
+STARTS = {"09-30": "07-01", "06-30": "04-01", "03-31": "01-01", "12-31": "10-01"}
+
+
 def _fp(v, end):
-    return FactorPoint(value=Decimal(v), unit="USD", period_end=end)
+    return FactorPoint(value=Decimal(v), unit="USD", period_end=end,
+                       period_start=end[:5] + STARTS[end[5:]])
 
 
 def test_ttm_sums_latest_four():
@@ -22,3 +26,9 @@ def test_ttm_insufficient_returns_none():
 def test_cap_multiplies():
     c = _cap(Decimal("2.5"), _fp(1000, "2026-09-30"))
     assert c.value == Decimal("2500") and c.unit == "USD"
+
+
+def test_ttm_rejects_gap():
+    qs = [_fp(100, "2026-09-30"), _fp(90, "2026-06-30"), _fp(80, "2024-06-30"),
+          _fp(70, "2023-03-31")]
+    assert _ttm_from_quarters(qs, "2026-12-14") is None
