@@ -1,5 +1,3 @@
-"""Step 0 re-ingest into facts_raw only. SEC-only, zero price credits, idempotent.
-No reference to the dropped legacy facts table."""
 import os, sys, uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
