@@ -8,6 +8,7 @@ POLICY = "universe-v1.4"
 SHELL_SIC = {"6770"}
 FUND_SIC = {"6726", "6732", "6722"}
 REIT_SIC = {"6738", "6798"}
+FINANCIAL_ADJACENT_SIC = {"6799"}   # infrastructure / investment capital
 FUND_FORMS = {"N-CSR", "N-PORT", "N-1", "N-2", "N-3", "N-CEN"}
 ANNUAL_FORMS = {"10-K", "10-K/A", "10-KT", "10-KT/A"}
 OFFERING_FORMS = {"424B2", "424B3", "424B5", "424B7", "S-3", "S-3ASR"}
@@ -103,7 +104,7 @@ def stage_a(sub, ticker, sic, name, today):
     fl.append(_f("security_type", fatal is None, sub.get("entityType")))
 
     name_hit = any(w in (name or "").upper() for w in ("PARTNERS", "L.P.", "ROYALTY", "TRUST"))
-    financial = bool(sic) and "6000" <= sic <= "6499"
+    financial = bool(sic) and ("6000" <= sic <= "6499" or sic in FINANCIAL_ADJACENT_SIC)
     if sic in REIT_SIC or (name_hit and not financial):
         fatal = fatal or ("INELIGIBLE", "REIT_LP_SPECIALIST_ROUTED", "security_type")
         warn.append("SPECIALIST_MODEL_REQUIRED")
