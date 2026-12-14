@@ -1,3 +1,12 @@
+"""Provenance reconciliation — a Phase 1 acceptance gate.
+
+Samples 50 stored facts (25 headline 'latest revenue' + 25 random) and emits, for
+each, the EDGAR filing link a human opens to confirm the value matches the source.
+Machine-checks what is checkable (accession format, filed date, value present).
+DB-only. Zero credits.
+
+Fix 5: headline query prefers `Revenues` tag to eliminate the GOGO instant-fact risk.
+"""
 import os, sys, csv, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
@@ -21,7 +30,6 @@ def machine_check(r):
         p.append("missing_filed_at")
     if r.get("value") is None:
         p.append("missing_value")
-    # semantic guard: headline revenue must be a duration fact, not an instant/RPO note
     if r.get("sample") == "headline" and not r.get("period_start"):
         p.append("instant_fact_as_revenue")
     return p
@@ -29,9 +37,6 @@ def machine_check(r):
 
 def main():
     with store.conn(S.neon_dsn) as c:
-        # headline: latest STANDALONE-QUARTER revenue per company.
-        # Duration filter excludes instant facts (e.g. RPO notes) and keeps the
-        # sample comparable — matches how quarterly_series/factors.py define revenue.
         headline = c.execute("""
             WITH act AS (SELECT cik FROM companies WHERE active ORDER BY random() LIMIT 25)
             SELECT DISTINCT ON (f.cik) f.cik, co.ticker, f.tag, f.value, f.unit,
@@ -42,7 +47,7 @@ def main():
               AND f.accession IS NOT NULL
               AND f.period_start IS NOT NULL
               AND (f.period_end - f.period_start + 1) BETWEEN 75 AND 120
-            ORDER BY f.cik, f.period_end DESC, f.filed_at DESC""", (list(REV),)).fetchall()
+            ORDER BY f.cik, f.period_end DESC, (f.tag <> 'Revenues'), f.filed_at DESC""", (list(REV),)).fetchall()
         rand = c.execute("""
             SELECT f.cik, co.ticker, f.tag, f.value, f.unit, f.period_end, f.period_start,
                    f.form, f.accession, f.filed_at
