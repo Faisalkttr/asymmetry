@@ -4,15 +4,14 @@ from datetime import date
 _PLACEHOLDER_LOCAL = {"you", "your", "placeholder", "todo", "fixme", "changeme", "admin"}
 _PLACEHOLDER_DOMAIN = {"yourdomain.com", "placeholder.com", "changeme.com", "todo.com"}
 
+# company.idx is published for recent dates where master.idx is absent.
 INDEX_PATTERNS = ("company.{d}.idx", "master.{d}.idx", "form.{d}.idx")
 
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-_COLUMN_ORDERS = (
-    ("cik", "name", "form", "filed", "path"),    # master.idx
-    ("name", "cik", "form", "filed", "path"),    # company.idx
-    ("form", "name", "cik", "filed", "path"),    # form.idx
-)
+_D8 = re.compile(r"^\d{8}$")
+_DISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# fixed-width tail: CIK, YYYYMMDD, path — unambiguous, so anchor from the right
+_TAIL = re.compile(r"\s(\d{1,10})\s+(\d{8})\s+(edgar/\S+)\s*$")
+_NAME_COL, _FORM_COL = 62, 79
 
 TAGS = [
     "Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -34,27 +33,64 @@ TAGS = [
     "AccountsReceivableNetCurrent", "InventoryNet",
     "AssetsCurrent", "LiabilitiesCurrent", "StockholdersEquity",
     "CommonStockSharesOutstanding",
-    "EntityCommonStockSharesOutstanding",   # dei cover page — instant fact, unit=shares
+    "EntityCommonStockSharesOutstanding",
     "WeightedAverageNumberOfDilutedSharesOutstanding",
     "IncomeTaxExpenseBenefit",
 ]
 TAGSET = set(TAGS)
 
 
+def _norm_date(s):
+    """SEC index dates are YYYYMMDD; ISO accepted too. Returns ISO or ''."""
+    s = (s or "").strip()
+    if _D8.match(s):
+        return f"{s[:4]}-{s[4:6]}-{s[6:]}"
+    return s if _DISO.match(s) else ""
+
+
 def _parse_idx(text):
-    """Order-agnostic daily-index parser: tries each known column order and keeps
-    the one validating the most lines (CIK digits, ISO date, path with '/')."""
-    lines = [l for l in text.splitlines() if l.count("|") == 4]
-    best_rows, best_order = [], None
-    for order in _COLUMN_ORDERS:
-        rows, ok = [], 0
-        for l in lines:
-            d = dict(zip(order, (p.strip() for p in l.split("|"))))
-            if d["cik"].isdigit() and _DATE_RE.match(d["filed"]) and "/" in d["path"]:
-                rows.append(d); ok += 1
-        if ok > len(best_rows):
-            best_rows, best_order = rows, order
-    return best_rows, best_order
+    """Handles both real SEC daily-index formats.
+
+    master.idx  : pipe-delimited, CIK first.
+    company.idx : fixed-width, Company Name first.
+    form.idx    : fixed-width, Form Type first.
+    Column order for the fixed-width variants is read from the header, so a long
+    company name that overflows its column falls back to fixed offsets.
+    Returns (rows, format) with filed normalised to ISO.
+    """
+    lines = text.splitlines()
+    name_first = True
+    for l in lines[:15]:
+        if "Company Name" in l and "Form Type" in l:
+            name_first = l.index("Company Name") < l.index("Form Type")
+            break
+
+    rows, fmt = [], None
+    for l in lines:
+        if l.count("|") == 4:
+            p = [x.strip() for x in l.split("|")]
+            if p[0].isdigit() and "/" in p[4] and _norm_date(p[3]):
+                rows.append(dict(cik=p[0], name=p[1], form=p[2],
+                                 filed=_norm_date(p[3]), path=p[4]))
+                fmt = "pipe"
+            continue
+        m = _TAIL.search(l)
+        if not m or not m.group(1).isdigit():
+            continue
+        head = l[:m.start(1)].rstrip()
+        parts = re.split(r"\s{2,}", head)
+        if len(parts) >= 2:
+            form = parts[-1] if name_first else parts[0]
+            name = (head[:len(head) - len(form)] if name_first
+                    else head[len(form):]).strip()
+        else:
+            name, form = ((l[0:_NAME_COL].strip(), l[_NAME_COL:_FORM_COL].strip())
+                          if name_first else
+                          (l[_NAME_COL:_FORM_COL].strip(), l[0:_NAME_COL].strip()))
+        rows.append(dict(cik=m.group(1), name=name, form=form,
+                         filed=_norm_date(m.group(2)), path=m.group(3)))
+        fmt = fmt or "fixed"
+    return rows, fmt
 
 
 class SEC:
@@ -133,11 +169,11 @@ class SEC:
             info["error_detail"] = f"HTTP {r.status_code}"
             return [], info
 
-        rows, order = _parse_idx(r.text)
+        rows, fmt = _parse_idx(r.text)
         info["parsed_count"] = len(rows)
         if rows:
             info["status_category"] = "SUCCESS"
-            info["error_detail"] = f"order={order[0]}-first"
+            info["error_detail"] = f"fmt={fmt}"
         else:
             info["status_category"] = "PARSE_FAILURE"
             info["error_detail"] = "200 OK but 0 parsable rows"
@@ -145,17 +181,23 @@ class SEC:
 
     def probe_index(self, d: date):
         base, stamp, tried, last = self.index_base(d), f"{d:%Y%m%d}", [], None
+        best = None
         for pattern in INDEX_PATTERNS:
             fname = pattern.format(d=stamp)
             rows, info = self._probe_one(base + fname, d)
             tried.append(f"{fname}={info['http_status']}/{info['parsed_count']}")
-            last = info
             if info["status_category"] == "SUCCESS":
-                info["error_detail"] = "tried " + ", ".join(tried)
+                info["error_detail"] = ("tried " + ", ".join(tried) + " | " +
+                                        info["error_detail"])[:200]
                 return rows, info
-        last["error_detail"] = ("tried " + ", ".join(tried) + " | " +
-                                (last.get("error_detail") or ""))[:200]
-        return [], last
+            # keep the most informative failure: a 200-but-unparsable file beats a 403
+            if best is None or info["status_category"] == "PARSE_FAILURE":
+                best = info
+            last = info
+        out = best or last
+        out["error_detail"] = ("tried " + ", ".join(tried) + " | " +
+                               (out.get("error_detail") or ""))[:200]
+        return [], out
 
     def daily_index(self, d: date):
         rows, _ = self.probe_index(d)
