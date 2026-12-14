@@ -1,16 +1,14 @@
 """Fiscal-quarter construction keyed by ACTUAL period dates.
 
-Duration classes allow for 12/13/16/17-week quarters and 52/53-week years.
-Frames come from the YTD ladder sharing one period_start. A reported quarter that
-chains from the previous slot is accepted without a YTD anchor, and a missing
-intermediate anchor is replaced by the sum of the preceding quarters
-(Q4 = annual - Q1 - Q2 - Q3 when there is no 9M). Fiscal-year labels:
-- with an annual anchor: year of the annual period_end
-- in-progress (no annual yet): year of Q1 end, +1 when Q1 ends after the company's
-  established fiscal-year-end month (non-calendar and 52/53-week fiscal years)
-A q1-only frame is accepted only when Q1 starts in the fiscal-year-start month, so a
-lone mid-year quarter stays an orphan instead of becoming a fake Q1, while a new
-year's Q1 is written as soon as its 10-Q lands.
+Tag-preference rule (fix 1): prefer the `Revenues` tag when present; fall back to
+the primary (most-observed) tag only when `Revenues` is absent. Derivation
+(Q4 = annual − 9M, etc.) proceeds ONLY when all quarters share the anchor's tag —
+never subtracts one revenue concept from another. Where tags differ, Q4 is left
+empty. This is a rule of thumb; if a company reports no `Revenues` tag, a
+component tag is still used.
+
+Duration classes are week-multiple aware: 12/13/16/17-week quarters, 24–30-week
+halves, 36–42-week nine-months, 52/53-week years.
 """
 from collections import Counter
 from datetime import date, timedelta
@@ -18,8 +16,8 @@ from datetime import date, timedelta
 REV_TAGS = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
             "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"]
 DUR = ((75, 120, "quarter"), (165, 210, "half"), (245, 295, "ninemo"), (350, 380, "annual"))
-GAP_FLAG_DAYS = 35          # contiguous quarters gap 1 day; ONE missing quarter ~90
-RECENT_WINDOW = 12          # status looks only at the last 12 quarters
+GAP_FLAG_DAYS = 35
+RECENT_WINDOW = 12
 
 
 def _pd(s):
@@ -59,7 +57,7 @@ def _obs(cf):
 
 
 def _slot(o, source):
-    return dict(value=o["val"], start=o["start"], end=o["end"], source=source,
+    return dict(value=o["val"], start=o["start"], end=o["end"], source=source, tag=o["tag"],
                 accn=o.get("accn"), filed=o.get("filed"))
 
 
@@ -78,7 +76,8 @@ def quarterly_series(cf):
             qc[o["tag"]] = qc.get(o["tag"], 0) + 1
     primary = max(qc, key=qc.get) if qc else REV_TAGS[0]
     per = {}
-    for o in sorted(obs, key=lambda o: 0 if o["tag"] == primary else 1):
+    # Sort: prefer Revenues > primary tag > other tags (fix 1)
+    for o in sorted(obs, key=lambda o: (o["tag"] != "Revenues", o["tag"] != primary)):
         per.setdefault((o["start"], o["end"]), o)
     allp = list(per.values())
     fym = _fy_end_month(allp)
@@ -99,11 +98,12 @@ def quarterly_series(cf):
         if not q1:
             continue
         if not any(anchors[n] for n in (2, 3, 4)) and _pd(q1["start"]).month != fy_start_month:
-            continue                      # lone mid-year quarter -> orphan below
+            continue
         fy = (_pd(ann["end"]).year if ann else
               _pd(q1["end"]).year + (1 if _pd(q1["end"]).month > fym else 0))
         slots = {1: _slot(q1, "reported")}
         consumed.add((q1["start"], q1["end"]))
+
         for n in (2, 3, 4):
             anchor, prevA, prev = anchors[n], anchors[n - 1], slots.get(n - 1)
             rep = None
@@ -125,15 +125,20 @@ def quarterly_series(cf):
                 base = sum(slots[k]["value"] for k in range(1, n))
             else:
                 continue
-            slots[n] = dict(value=anchor["val"] - base,
+            # Tag-consistency check (fix 1): never subtract one concept from another
+            used = {prevA["tag"]} if prevA else {slots[k]["tag"] for k in range(1, n)}
+            if used != {anchor["tag"]}:
+                continue
+            slots[n] = dict(value=anchor["val"] - base, tag=anchor["tag"],
                             start=(_pd(prev["end"]) + timedelta(days=1)).isoformat(),
                             end=anchor["end"], source=f"derived_Q{n}",
                             accn=anchor.get("accn"), filed=anchor.get("filed"))
+
         for n in sorted(slots):
             s = slots[n]
             out.append(dict(fiscal_year=fy, fiscal_quarter=f"Q{n}", value=s["value"],
                             period_start=s["start"], period_end=s["end"], source=s["source"],
-                            accession=s.get("accn"), filed=s.get("filed"), tag=primary))
+                            accession=s.get("accn"), filed=s.get("filed"), tag=s["tag"]))
 
     for o in sorted(allp, key=lambda o: o["start"]):
         if o["cls"] == "quarter" and (o["start"], o["end"]) not in consumed:
@@ -161,7 +166,7 @@ def continuity(series):
         nz = next((r for r in qs if r["value"] > 0), None)
         status = "spac_successor"
         start = nz["period_start"] if nz else None
-    recent = qs[-RECENT_WINDOW:]          # ancient holes no longer condemn the company
+    recent = qs[-RECENT_WINDOW:]
     for a, b in zip(recent, recent[1:]):
         if (_pd(b["period_start"]) - _pd(a["period_end"])).days > GAP_FLAG_DAYS:
             status = "unknown_discontinuity"
