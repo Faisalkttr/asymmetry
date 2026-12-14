@@ -96,8 +96,8 @@ def main():
             fps = [FactorPoint(value=Decimal(str(x["revenue"])), unit="USD",
                                period_end=str(x["period_end"]),
                                period_start=str(x["period_start"])) for x in qs[:4]]
-            t = _ttm_from_quarters(fps, "2026-12-14")
-            ttm = t.value if t else None
+            ttm_point = _ttm_from_quarters(fps, "2026-12-14")
+            ttm = ttm_point.value if ttm_point else None
         f = filings.get(cik, {})
         hint = ""
         if co["sic"] and co["sic"][:2] in ("60", "61", "62", "63", "64"):
