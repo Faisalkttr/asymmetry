@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, asdict
 from asymx import store, quarterly
 from asymx.ingest.prices import twelvedata_eod, tiingo_eod
 
-POLICY = "universe-v1.3"
+POLICY = "universe-v1.4"
 SHELL_SIC = {"6770"}
 FUND_SIC = {"6726", "6732", "6722"}
 REIT_SIC = {"6738", "6798"}
@@ -27,6 +27,7 @@ PERMANENT_REASONS = {
     "FOREIGN_PRIVATE_ISSUER", "FUND_OR_CEF", "FUND_SIC", "BLANK_CHECK",
     "PREFERRED_WARRANT_UNIT", "NOT_OPERATING", "ETF",
     "REIT_LP_SPECIALIST_ROUTED", "VENDOR_SECURITY_TYPE_MISMATCH", "NON_USD_CURRENCY",
+    "FINANCIAL_SECTOR_ROUTED",
 }
 # Market conditions and accumulating history genuinely move -> recheck monthly.
 MUTABLE_REASONS = {
@@ -111,6 +112,13 @@ def stage_a(sub, ticker, sic, name, today):
                  **({} if sic not in SHELL_SIC else {"reason_code": "EXCLUDED_BLANK_CHECK"})))
     if sic in SHELL_SIC:
         fatal = fatal or ("INELIGIBLE", "BLANK_CHECK", "sic")
+
+    # Financial-sector exclusion (policy universe-v1.4): SIC 6000-6499 — banks, lenders,
+    # brokers, insurers. Single-tag revenue-based qualification does not apply to financials.
+    # Reuses the `financial` range already computed above.
+    fl.append(_f("financial_sector_sic", not financial, sic))
+    if financial:
+        fatal = fatal or ("INELIGIBLE", "FINANCIAL_SECTOR_ROUTED", "sic")
 
     fl.append(_f("operating_entity", sub.get("entityType") == "operating", sub.get("entityType")))
     if sub.get("entityType") != "operating":
