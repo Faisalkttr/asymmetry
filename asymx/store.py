@@ -45,6 +45,7 @@ def set_screen(dsn, cik, status, review_days, on_date):
 def write_quarterly(dsn, cik, series):
     """Full replace per company. Key is (cik, period_start, period_end).
     Dedupe by period first: a trailing-12-month figure can yield the same quarter twice."""
+    series = [s for s in series if s.get("value") is not None]
     series = list({(s["period_start"], s["period_end"]): s for s in series}.values())
     rows = [(cik, s.get("fiscal_year"), s.get("fiscal_quarter"), s["value"],
              s["period_start"], s["period_end"], s.get("accession"),
@@ -75,3 +76,14 @@ def counts(dsn):
         out["filings"] = c.execute("SELECT COUNT(*) n FROM filings").fetchone()["n"]
         out["universe"] = c.execute("SELECT COUNT(*) n FROM companies WHERE active").fetchone()["n"]
         return out
+
+def set_continuity(dsn, cik, series):
+    """Single owner of continuity + data-quality flags. Holes are not discontinuities."""
+    from asymx import quarterly
+    status, start, _ = quarterly.continuity(series)
+    flags = ",".join(sorted({r["reason"] for r in series if r.get("reason")})) or None
+    with conn(dsn) as c:
+        c.execute("""UPDATE companies SET reporting_continuity=%s, operating_start_q=%s,
+                     data_quality_flags=%s WHERE cik=%s""", (status, start, flags, cik))
+        c.commit()
+    return status, flags

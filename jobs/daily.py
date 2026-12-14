@@ -203,12 +203,10 @@ def main():
                 print(f"promoted {r['ticker']}: facts src={rec['source_count']} "
                       f"ins={rec['inserted_count']} dedup={rec['dedup_exact_count']} "
                       f"reconciled={rec['reconciled']} quarters={len(b[3]['series'])}")
+                store.set_continuity(S.neon_dsn, r["cik"], b[3]["series"])
                 with store.conn(S.neon_dsn) as c:
-                    c.execute("""UPDATE companies SET reporting_continuity=%s,
-                                 operating_start_q=%s, security_class=%s, sic=%s
-                                 WHERE cik=%s""",
-                              (b[3]["status"], str(b[3]["start"]),
-                               a[0][1].get("value"),
+                    c.execute("UPDATE companies SET security_class=%s, sic=%s WHERE cik=%s",
+                              (a[0][1].get("value"),
                                sic_by_cik.get(r["cik"], r["sic"]), r["cik"]))
                     c.commit()
                 n_active += 1
@@ -226,6 +224,7 @@ def main():
                 rec = _ingest_facts(S.neon_dsn, r["cik"], r["ticker"], cf, today)
                 series = quarterly.quarterly_series(cf)
                 store.write_quarterly(S.neon_dsn, r["cik"], series)
+                store.set_continuity(S.neon_dsn, r["cik"], series)
                 print(f"facts+quarterly refreshed {r['ticker']}: "
                       f"src={rec['source_count']} ins={rec['inserted_count']} "
                       f"dedup={rec['dedup_exact_count']} reconciled={rec['reconciled']}")

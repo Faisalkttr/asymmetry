@@ -14,6 +14,7 @@ ALTER TABLE companies ADD COLUMN IF NOT EXISTS next_review_at DATE;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS reporting_continuity TEXT;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS operating_start_q TEXT;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS security_class TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS data_quality_flags TEXT;
 
 CREATE INDEX IF NOT EXISTS companies_screen_queue
   ON companies(active, next_review_at, ticker);

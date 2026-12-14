@@ -57,12 +57,8 @@ def main():
                 b = universe.stage_b(cf, today)
                 # refresh before the price cap, so a skipped company still updates
                 if not b[2]:
-                    store.write_quarterly(S.neon_dsn, r["cik"], quarterly.quarterly_series(cf))
-                    with store.conn(S.neon_dsn) as c:
-                        c.execute("""UPDATE companies SET reporting_continuity=%s,
-                                     operating_start_q=%s WHERE cik=%s""",
-                                  (b[3]["status"], str(b[3]["start"]), r["cik"]))
-                        c.commit()
+                    store.write_quarterly(S.neon_dsn, r["cik"], b[3]["series"])
+                    store.set_continuity(S.neon_dsn, r["cik"], b[3]["series"])
                     refreshed += 1
                 if b[2]:
                     res = universe.assemble(r["cik"], today, a, b, EMPTY_C)
