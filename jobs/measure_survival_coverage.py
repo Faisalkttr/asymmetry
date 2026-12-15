@@ -48,7 +48,7 @@ GROUPS = [("NEW", NEW_TAGS), ("EXISTING", EXISTING_TAGS), ("CANDIDATE", CANDIDAT
 
 def _entries(cf, tag):
     out = []
-    for ns in ("us-gaap", "ifrs-full"):
+    for ns in ("us-gaap", "ifrs-full", "dei"):
         for unit, es in ((cf.get("facts", {}).get(ns, {}).get(tag) or {}).get("units") or {}).items():
             out += es
     return out
