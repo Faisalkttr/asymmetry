@@ -1,0 +1,26 @@
+name: archive_facts
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { description: "export | verify | delete", required: true }
+      before_year: { description: "archive rows with period_end before Jan 1 of this year", required: true }
+      confirm: { description: "delete only: DELETE-<year>-<manifest8> (printed by verify)", required: false }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt boto3
+      - run: python -u jobs/archive_facts.py
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+          OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
+          OBJ_ACCESS_KEY: ${{ secrets.OBJ_ACCESS_KEY }}
+          OBJ_SECRET_KEY: ${{ secrets.OBJ_SECRET_KEY }}
+          OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
+          MODE: ${{ inputs.mode }}
+          ARCHIVE_BEFORE_YEAR: ${{ inputs.before_year }}
+          ARCHIVE_CONFIRM: ${{ inputs.confirm }}
