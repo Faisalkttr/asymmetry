@@ -47,6 +47,20 @@ def test_rows_skip_facts_without_end_filed_or_numeric_value():
     assert m.tag_stats(_cf(LongTermDebt=es), "LongTermDebt", TODAY)["rows"] == 1
 
 
-def test_sec_ingest_tags_unchanged_by_this_job():
+SURVIVAL_TAGS = {
+    "ShortTermInvestments", "MarketableSecuritiesCurrent",
+    "RestrictedCashAndCashEquivalentsAtCarryingValue",
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+    "ShortTermBorrowings", "LongTermDebt", "ConvertibleDebt", "ConvertibleNotesPayable",
+    m.MAT + "InNextTwelveMonths", m.MAT + "InYearTwo", m.MAT + "InYearThree",
+    m.MAT + "InYearFour", m.MAT + "InYearFive", m.MAT + "AfterYearFive",
+    "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent", "InterestExpenseDebt",
+}
+
+
+def test_survival_tags_are_ingested_and_useless_tag_is_not():
     from asymx.ingest import sec
-    assert not (set(m.NEW_TAGS) & sec.TAGSET), "new tags must not enter ingestion yet"
+    assert len(SURVIVAL_TAGS) == 17
+    assert SURVIVAL_TAGS <= sec.TAGSET, SURVIVAL_TAGS - sec.TAGSET
+    assert "ShortTermDebt" not in sec.TAGSET          # 0 of 500 companies report it
+    assert len(sec.TAGS) == len(sec.TAGSET), "duplicate tag in TAGS"

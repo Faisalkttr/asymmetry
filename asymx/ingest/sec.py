@@ -36,6 +36,20 @@ TAGS = [
     "EntityCommonStockSharesOutstanding",
     "WeightedAverageNumberOfDilutedSharesOutstanding",
     "IncomeTaxExpenseBenefit",
+    # --- Survival Risk Engine (Phase 2 Step 3A): 17 tags, see DECISIONS / coverage report ---
+    "ShortTermInvestments", "MarketableSecuritiesCurrent",
+    "RestrictedCashAndCashEquivalentsAtCarryingValue",
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+    "ShortTermBorrowings", "LongTermDebt",
+    "ConvertibleDebt", "ConvertibleNotesPayable",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearThree",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFour",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFive",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalAfterYearFive",
+    "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent",
+    "InterestExpenseDebt",
 ]
 TAGSET = set(TAGS)
 
