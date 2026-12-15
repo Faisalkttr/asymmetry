@@ -317,3 +317,16 @@ def test_all_absent_unknown_and_json_safe():
     for st in out:
         assert st.status == "UNKNOWN" and st.value is None
         json.dumps(st.to_dict(), allow_nan=False)
+
+
+def test_future_dated_typo_fact_is_ignored():
+    good = inst("EntityCommonStockSharesOutstanding", 100e6, end="2026-10-25", filed="2026-11-01", unit="shares")
+    typo = inst("EntityCommonStockSharesOutstanding", 999e6, end="2034-03-05", filed="2026-11-02", acc="T", unit="shares")
+    f = fs([good, typo])
+    got, _ = f.instant("EntityCommonStockSharesOutstanding")
+    assert got.value == 100e6                       # the typo (period_end 8 years after filing) is dropped
+    only = fs([typo])
+    assert only.instant("EntityCommonStockSharesOutstanding")[0] is None
+    # a cover date a few days before filing is still fine
+    ok = inst("EntityCommonStockSharesOutstanding", 5, end="2026-11-03", filed="2026-11-01", unit="shares")
+    assert fs([ok]).instant("EntityCommonStockSharesOutstanding")[0].value == 5

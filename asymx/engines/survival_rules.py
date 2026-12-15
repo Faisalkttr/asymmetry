@@ -97,6 +97,12 @@ class FactSet:
             fa = _d(r.get("filed_at"))
             if fa is None or fa > self.asof or r.get("value") is None or not r.get("period_end"):
                 continue
+            pe = _d(r["period_end"])
+            # A measurement cannot be dated after the filing that reports it (small tolerance for
+            # cover-page dates) nor after the as-of date: such facts are filer typos (e.g. a
+            # cover-page share count dated 2034) and would otherwise look "latest" forever.
+            if pe > self.asof or pe > fa + timedelta(days=7):
+                continue
             self.rows.append(Fact(r["tag"], float(r["value"]), _d(r.get("period_start")),
                                   _d(r["period_end"]), fa, r.get("accession")))
 
