@@ -1,5 +1,4 @@
 import os
-import boto3
 
 def enabled():
     return all(os.environ.get(k) for k in ("OBJ_ENDPOINT","OBJ_ACCESS_KEY","OBJ_SECRET_KEY","OBJ_BUCKET"))
@@ -7,6 +6,7 @@ def enabled():
 def put_filing(accession, content):
     if not enabled():
         return False
+    import boto3
     s3 = boto3.client("s3", endpoint_url=os.environ["OBJ_ENDPOINT"],
                       aws_access_key_id=os.environ["OBJ_ACCESS_KEY"],
                       aws_secret_access_key=os.environ["OBJ_SECRET_KEY"])

@@ -58,3 +58,14 @@ def test_status_files_live_outside_the_lockable_archive_prefix():
     assert A.manifest_key(2017).startswith("archive/")
     assert A.verified_key(2017).startswith("archive-status/")
     assert A.deleted_key(2017).startswith("archive-status/")
+
+
+def test_job_input_cleaner_accepts_pasted_labels():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("af", os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jobs", "archive_facts.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    assert m._clean("before_year", "before_year=2017") == "2017"
+    assert m._clean("before_year", " 2017 ") == "2017"
+    assert m._clean("mode", "MODE=export") == "export"
+    assert m._clean("confirm", "") == ""

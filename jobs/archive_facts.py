@@ -113,17 +113,26 @@ def delete(obj, before, confirm):
         raise SystemExit("deleted count differs from manifest — investigate before any further step")
 
 
+def _clean(name, text):
+    """Accept '2017' or 'before_year=2017' (people paste the label by mistake)."""
+    t = (text or "").strip()
+    return t.split("=", 1)[1].strip() if t.lower().startswith(name.lower() + "=") else t
+
+
 def main():
-    mode = (os.environ.get("MODE") or "").strip()
-    before = int((os.environ.get("ARCHIVE_BEFORE_YEAR") or "0").strip() or 0)
+    mode = _clean("mode", os.environ.get("MODE")).lower()
+    yr = _clean("before_year", os.environ.get("ARCHIVE_BEFORE_YEAR"))
+    if not yr.isdigit():
+        raise SystemExit(f"before_year must be a 4-digit year such as 2017, got {yr!r}")
+    before = int(yr)
     if mode not in ("export", "verify", "delete") or not (2005 <= before <= 2023):
-        raise SystemExit("set MODE=export|verify|delete and ARCHIVE_BEFORE_YEAR (2005-2023)")
+        raise SystemExit("set mode=export|verify|delete and before_year (2005-2023)")
     if not archive.enabled():
         raise SystemExit("object storage secrets (OBJ_*) are not configured")
     obj = archive.S3Store()
     if mode == "export": export(obj, before)
     elif mode == "verify": verify(obj, before)
-    else: delete(obj, before, (os.environ.get("ARCHIVE_CONFIRM") or "").strip())
+    else: delete(obj, before, _clean("confirm", os.environ.get("ARCHIVE_CONFIRM")))
 
 
 if __name__ == "__main__":
