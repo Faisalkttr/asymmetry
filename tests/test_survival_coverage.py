@@ -55,12 +55,13 @@ SURVIVAL_TAGS = {
     m.MAT + "InNextTwelveMonths", m.MAT + "InYearTwo", m.MAT + "InYearThree",
     m.MAT + "InYearFour", m.MAT + "InYearFive", m.MAT + "AfterYearFive",
     "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent", "InterestExpenseDebt",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
 }
 
 
 def test_survival_tags_are_ingested_and_useless_tag_is_not():
     from asymx.ingest import sec
-    assert len(SURVIVAL_TAGS) == 17
+    assert len(SURVIVAL_TAGS) == 18
     assert SURVIVAL_TAGS <= sec.TAGSET, SURVIVAL_TAGS - sec.TAGSET
     assert "ShortTermDebt" not in sec.TAGSET          # 0 of 500 companies report it
     assert len(sec.TAGS) == len(sec.TAGSET), "duplicate tag in TAGS"

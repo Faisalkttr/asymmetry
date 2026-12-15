@@ -27,7 +27,18 @@ THRESHOLDS = dict(
     maturity_cover_min=1.0,    # liquidity / debt due must be >= this to clear
     coverage_trigger=1.5,      # EBIT / interest below this -> TRIGGERED
     coverage_watch=3.0,        # below this (but >= trigger) -> CLEARED with band WATCH
+    runway_min_months=12,      # runway below this -> TRIGGERED
+    net_debt_over_liquidity=1.0,   # net debt above liquidity x this -> TRIGGERED
+    dilution_1y=0.10,          # basic weighted-average shares up more than this in 1 year
+    dilution_multi=0.25,       # ... or more than this over the longest available horizon
+    large_change_verify=0.50,  # flag (not trigger) |change| above this: merger / class change?
+    post_filing_issuance=0.10, # cover-page count vs latest balance-sheet count
+    split_like_ratio=1.5,      # cover/balance ratio beyond this (either way) is UNKNOWN
+    financing_dependency=1.0,  # (FCF shortfall + debt due 12m) / liquidity above this
 )
+# Policy: when the main debt line is reported but a minor component tag (short-term
+# borrowings, finance leases) is absent, is the component "unreported" (blocks CLEARED)?
+STRICT_MINOR_DEBT_COMPONENTS = True
 
 SCHED = "LongTermDebtMaturitiesRepaymentsOfPrincipal"
 Y1, Y2 = SCHED + "InNextTwelveMonths", SCHED + "InYearTwo"
@@ -75,7 +86,7 @@ class FactSet:
         self.asof = _d(asof)
         self.rows = []
         for r in rows:
-            if r.get("dimension_key") or (r.get("unit") or "USD") != "USD":
+            if r.get("dimension_key") or (r.get("unit") or "USD") not in ("USD", "shares"):
                 continue
             fa = _d(r.get("filed_at"))
             if fa is None or fa > self.asof or r.get("value") is None or not r.get("period_end"):
@@ -299,3 +310,240 @@ def convertible_exposure(fs):
     tot = max(f.value for f in vals)            # the tags overlap; do not add them
     st = "TRIGGERED" if tot > 0 else "CLEARED"
     return RiskState(st, tot, _ev(fs, inputs=[f.ref() for f in vals]))
+
+
+# ----------------------------------------------------------------------------------
+# Remaining factors: cash runway, net debt, dilution, financing dependency
+# ----------------------------------------------------------------------------------
+OCF = "NetCashProvidedByUsedInOperatingActivities"
+CAPEX = "PaymentsToAcquirePropertyPlantAndEquipment"
+BASIC = "WeightedAverageNumberOfSharesOutstandingBasic"
+
+
+def _flows(fs):
+    """TTM operating cash flow and capex (capex is a positive payment)."""
+    ocf, r_o, p_o = fs.ttm(OCF)
+    capex, r_c, p_c = fs.ttm(CAPEX)
+    if capex is not None and capex.value < 0:
+        capex, r_c = None, "negative capex (sign anomaly)"
+    return ocf, r_o, p_o, capex, r_c, p_c
+
+
+def cash_runway(fs):
+    """Two independent runways (operating and free cash flow). No division by zero: a
+    company with no burn is CLEARED with value None. Months = liquidity / (TTM burn / 12)."""
+    ocf, r_o, p_o, capex, r_c, p_c = _flows(fs)
+    liq, lev = liquidity(fs)
+    need = THRESHOLDS["runway_min_months"]
+    base = _ev(fs, ocf_parts=p_o, capex_parts=p_c, min_months=need)
+    if liq is not None:
+        base.update(liquidity=liq, liquidity_inputs=lev["parts"], flags=lev["flags"],
+                    liquidity_unreported=lev["unreported"])
+
+    def burning(burn, extra):
+        if liq is None:
+            return RiskState("UNKNOWN", None, dict(base, **extra), lev["missing"])
+        months = liq / (burn / 12.0)
+        return RiskState("TRIGGERED" if months < need else "CLEARED", months,
+                         dict(base, monthly_burn=burn / 12.0, **extra))
+
+    if ocf is None:
+        op = RiskState("UNKNOWN", None, base, [f"{OCF} TTM ({r_o})"])
+    elif ocf.value >= 0:
+        op = RiskState("CLEARED", None, dict(base, ocf=ocf.ref(), note="no operating cash burn"))
+    else:
+        op = burning(-ocf.value, dict(ocf=ocf.ref()))
+
+    if ocf is None:
+        fcf = RiskState("UNKNOWN", None, base, [f"{OCF} TTM ({r_o})"])
+    elif capex is None:
+        if ocf.value < 0 and op.status == "TRIGGERED":
+            # capex >= 0, so free-cash-flow burn is at least the operating burn
+            fcf = RiskState("TRIGGERED", op.value, dict(
+                base, ocf=ocf.ref(), note="capex missing: runway is AT MOST this many months"),
+                [f"{CAPEX} TTM ({r_c})"])
+        else:
+            fcf = RiskState("UNKNOWN", None, dict(base, ocf=ocf.ref()), [f"{CAPEX} TTM ({r_c})"])
+    else:
+        f = ocf.value - capex.value
+        extra = dict(ocf=ocf.ref(), capex=capex.ref(), ttm_fcf=f)
+        fcf = (RiskState("CLEARED", None, dict(base, **extra, note="no free-cash-flow burn"))
+               if f >= 0 else burning(-f, extra))
+    return dict(operating=op, fcf=fcf)
+
+
+def total_debt(fs):
+    """Interest-bearing debt with a strict hierarchy (no double counting).
+    Base: LongTermDebt (assumed to include current maturities); else
+    LongTermDebtNoncurrent + current (DebtCurrent, else LongTermDebtCurrent).
+    Then ShortTermBorrowings (not when DebtCurrent was used: it already includes them),
+    and finance leases. Returns (amount|None, complete, info)."""
+    parts, unreported, flags = [], [], []
+    base, base_complete, via_debt_current = None, False, False
+    ltd, _ = fs.instant("LongTermDebt")
+    if ltd is not None:
+        base, base_complete = ltd.value, True
+        parts.append(ltd.ref()); flags.append("ASSUMES_LONGTERMDEBT_INCLUDES_CURRENT_MATURITIES")
+    else:
+        nc, _ = fs.instant("LongTermDebtNoncurrent")
+        dc, _ = fs.instant("DebtCurrent")
+        cur = dc
+        if cur is None:
+            cur, _ = fs.instant("LongTermDebtCurrent")
+        via_debt_current = dc is not None
+        known = [f for f in (nc, cur) if f is not None]
+        if known:
+            base = sum(f.value for f in known)
+            parts += [f.ref() for f in known]
+            base_complete = nc is not None and cur is not None
+            if not base_complete:
+                unreported.append("LongTermDebtNoncurrent" if nc is None else "current debt")
+    if base is None:
+        return None, False, dict(parts=[], unreported=["LongTermDebt / LongTermDebtNoncurrent / "
+                                                       "DebtCurrent (all absent)"], flags=[])
+    total = base
+    minor = [("FinanceLeaseLiabilityCurrent",), ("FinanceLeaseLiabilityNoncurrent",)]
+    if not via_debt_current:
+        minor.insert(0, ("ShortTermBorrowings",))
+    minor_missing = []
+    for (tag,) in minor:
+        f, _ = fs.instant(tag)
+        if f is None:
+            minor_missing.append(tag)
+        else:
+            total += f.value; parts.append(f.ref())
+    unreported += minor_missing
+    complete = base_complete and (not minor_missing or not STRICT_MINOR_DEBT_COMPONENTS)
+    return total, complete, dict(parts=parts, unreported=unreported, flags=flags)
+
+
+def net_debt(fs):
+    """Net debt = interest-bearing debt - liquidity. A reported but partial debt total is a
+    LOWER BOUND: it can TRIGGER, but only a complete total can CLEAR. Operating leases are
+    excluded by definition."""
+    debt, complete, info = total_debt(fs)
+    if debt is None:
+        return RiskState("UNKNOWN", None, _ev(fs), info["unreported"])
+    liq, lev = liquidity(fs)
+    ev = _ev(fs, total_debt=debt, debt_complete=complete, debt_inputs=info["parts"],
+             debt_unreported=info["unreported"], flags=info["flags"] + (lev or {}).get("flags", []))
+    if liq is None:
+        return RiskState("UNKNOWN", None, ev, lev["missing"])
+    nd = debt - liq
+    ev.update(liquidity=liq, liquidity_inputs=lev["parts"])
+    if nd > liq * THRESHOLDS["net_debt_over_liquidity"]:
+        return RiskState("TRIGGERED", nd, ev)
+    if complete:
+        return RiskState("CLEARED", nd, ev)
+    return RiskState("UNKNOWN", nd, ev, [f"debt components not all reported: {info['unreported']}"])
+
+
+def dilution(fs, years):
+    """Change in basic weighted-average shares over `years`, using periods from the SAME
+    filing (a filing restates its own comparatives for splits, so the basis is identical).
+    No split ratio is guessed; a large change is flagged for verification, not trusted."""
+    ann = [f for f in fs.rows if f.tag == BASIC and f.period_start is not None
+           and _cls((f.period_end - f.period_start).days + 1) == "annual"]
+    if not ann:
+        return RiskState("UNKNOWN", None, _ev(fs), [f"{BASIC} (absent)"])
+    by_acc = {}
+    for f in ann:
+        by_acc.setdefault(f.accession, []).append(f)
+    acc = max(by_acc, key=lambda a: (max(f.period_end for f in by_acc[a]),
+                                     max(f.filed_at for f in by_acc[a])))
+    group = by_acc[acc]
+    latest = max(group, key=lambda f: f.period_end)
+    age = (fs.asof - latest.period_end).days
+    if age > 460:
+        return RiskState("UNKNOWN", None, _ev(fs, latest=latest.ref()), [f"{BASIC} (stale, {age} days)"])
+    tol = 8 + 3 * years
+    prior = [f for f in group if abs((latest.period_end - f.period_end).days - 365 * years) <= tol]
+    if not prior:
+        return RiskState("UNKNOWN", None, _ev(fs, latest=latest.ref(), horizon_years=years),
+                         [f"{BASIC} {years} years earlier in the same filing"])
+    p = max(prior, key=lambda f: f.filed_at)
+    if p.value <= 0 or latest.value <= 0:
+        return RiskState("UNKNOWN", None, _ev(fs, latest=latest.ref(), prior=p.ref()),
+                         ["non-positive share count"])
+    change = latest.value / p.value - 1
+    ev = _ev(fs, latest=latest.ref(), prior=p.ref(), horizon_years=years, change=change)
+    if abs(change) > THRESHOLDS["large_change_verify"]:
+        ev["flags"] = ["LARGE_CHANGE_VERIFY_MERGER_OR_CLASS_CHANGE"]
+    thr = THRESHOLDS["dilution_1y"] if years == 1 else THRESHOLDS["dilution_multi"]
+    return RiskState("TRIGGERED" if change > thr else "CLEARED", change, ev)
+
+
+def dilution_summary(fs):
+    """1-year change, and the longest multi-year change the filing supports (3 years if
+    four annual points exist, else 2). A true 3-year figure is often unavailable: say so."""
+    one = dilution(fs, 1)
+    multi = dilution(fs, 3)
+    if multi.status == "UNKNOWN":
+        two = dilution(fs, 2)
+        if two.status != "UNKNOWN":
+            multi = two
+    return dict(one_year=one, multi_year=multi)
+
+
+def post_filing_issuance(fs):
+    """Cover-page share count (dated after period end) vs the latest balance-sheet count.
+    A ratio beyond split_like_ratio could be a split, merger or a major issuance: UNKNOWN."""
+    cover, _ = fs.instant("EntityCommonStockSharesOutstanding")
+    bs, _ = fs.instant("CommonStockSharesOutstanding")
+    if cover is None or bs is None:
+        miss = [t for t, f in (("EntityCommonStockSharesOutstanding", cover),
+                               ("CommonStockSharesOutstanding", bs)) if f is None]
+        return RiskState("UNKNOWN", None, _ev(fs), [f"{t} (absent or stale)" for t in miss])
+    ev = _ev(fs, cover=cover.ref(), balance_sheet=bs.ref())
+    if cover.period_end <= bs.period_end or bs.value <= 0:
+        return RiskState("UNKNOWN", None, ev, ["cover count is not later than the balance sheet"])
+    ratio = cover.value / bs.value
+    ev["ratio"] = ratio
+    lim = THRESHOLDS["split_like_ratio"]
+    if ratio >= lim or ratio <= 1 / lim:
+        ev["flags"] = ["LARGE_SHARE_CHANGE_SPLIT_MERGER_OR_MAJOR_ISSUANCE_VERIFY"]
+        return RiskState("UNKNOWN", ratio - 1, ev, ["cannot tell a split from a major issuance"])
+    return RiskState("TRIGGERED" if ratio - 1 > THRESHOLDS["post_filing_issuance"] else "CLEARED",
+                     ratio - 1, ev)
+
+
+def financing_dependency(fs):
+    """Cash needs over liquidity: (TTM free-cash-flow shortfall + debt due in 12 months)
+    / liquidity. Above the threshold means dependent on outside financing. Known-but-partial
+    needs are a lower bound: they can TRIGGER but never CLEAR. Overlaps the 12-month debt
+    and runway factors (evidence lists them) so a scorer must not count the same shortfall
+    three times. Net financing cash flow is not used."""
+    liq, lev = liquidity(fs)
+    ocf, r_o, p_o, capex, r_c, p_c = _flows(fs)
+    due = current_debt_12m(fs)
+    ev = _ev(fs, overlaps_with=["debt_maturity_12m", "cash_runway"])
+    miss = []
+    if liq is None:
+        return RiskState("UNKNOWN", None, ev, lev["missing"])
+    if ocf is None:
+        miss.append(f"{OCF} TTM ({r_o})")
+    if "due" not in due.evidence:
+        miss.append("debt due in 12 months")
+    if miss:
+        return RiskState("UNKNOWN", None, ev, miss + due.missing_inputs)
+    complete = bool(due.evidence["due_complete"])
+    if capex is None:
+        shortfall = max(0.0, -ocf.value)            # lower bound: capex only adds to the shortfall
+        complete = False
+        miss.append(f"{CAPEX} TTM ({r_c})")
+    else:
+        shortfall = max(0.0, capex.value - ocf.value)
+    needs = shortfall + due.evidence["due"]
+    ev.update(liquidity=liq, fcf_shortfall=shortfall, debt_due_12m=due.evidence["due"],
+              debt_due_complete=bool(due.evidence["due_complete"]), cash_needs=needs,
+              liquidity_inputs=lev["parts"], flags=lev["flags"])
+    thr = THRESHOLDS["financing_dependency"]
+    if needs == 0:
+        return RiskState("CLEARED" if complete else "UNKNOWN", 0.0, ev, [] if complete else miss)
+    ratio = needs / liq if liq > 0 else None
+    ev["ratio"] = ratio
+    if ratio is None or ratio > thr:
+        return RiskState("TRIGGERED", ratio, ev)
+    if complete:
+        return RiskState("CLEARED", ratio, ev)
+    return RiskState("UNKNOWN", ratio, ev, miss + due.missing_inputs)

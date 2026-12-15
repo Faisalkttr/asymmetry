@@ -1,4 +1,4 @@
-"""One-time backfill of the 17 survival-risk tags for the ACTIVE universe.
+"""One-time backfill of the 18 survival-risk tags for the ACTIVE universe.
 
 Safe to cancel and re-run: facts_store.ingest_company is idempotent (existing
 source_context_hash rows are skipped, contradictions are recorded, nothing is
@@ -24,6 +24,7 @@ NEW = {
     "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFive",
     "LongTermDebtMaturitiesRepaymentsOfPrincipalAfterYearFive",
     "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent", "InterestExpenseDebt",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
 }
 
 
