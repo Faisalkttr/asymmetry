@@ -10,15 +10,13 @@ from psycopg import sql
 from asymx.config import S
 from asymx import store
 
-CAPACITY_BYTES = int((os.environ.get("NEON_CAPACITY_BYTES") or "1000000000").strip())
+from asymx import storage_guard
+MIB = storage_guard.MIB
+CAPACITY_BYTES = storage_guard.CAPACITY_MIB * MIB      # MiB basis, same as pg_size_pretty
 
 
 def _level(pct):
-    if pct >= 90: return "SUSPEND_BULK_INGESTION"
-    if pct >= 85: return "ARCHIVE_ELIGIBLE_RAW"
-    if pct >= 80: return "STOP_NONESSENTIAL_BACKFILL"
-    if pct >= 75: return "DAILY_MONITORING"
-    return "NORMAL"
+    return storage_guard.level(pct / 100.0 * CAPACITY_BYTES)
 
 
 def snapshot():
@@ -38,18 +36,19 @@ def snapshot():
                 sql.SQL("SELECT COUNT(*) n FROM {}").format(sql.Identifier(t["name"]))
             ).fetchone()["n"]
     pct = round(100 * db / CAPACITY_BYTES, 1)
-    return dict(db_bytes=db, pct=pct, action_level=_level(pct), per_table=tabs)
+    lvl = storage_guard.level(db)
+    return dict(db_bytes=db, pct=pct, action_level=lvl, per_table=tabs)
 
 
 def main():
     s = snapshot()
-    print(f"DB {s['db_bytes']/1e6:.1f} MB / {CAPACITY_BYTES/1e6:.0f} MB = {s['pct']}%  "
+    print(f"DB {s['db_bytes']/MIB:.1f} MiB / {CAPACITY_BYTES/MIB:.0f} MiB = {s['pct']}%  "
           f"-> {s['action_level']}")
-    print(f"{'table':<24}{'heap MB':>9}{'index MB':>10}{'toast MB':>10}"
-          f"{'total MB':>10}{'rows':>12}")
+    print(f"{'table':<24}{'heap MiB':>9}{'index MiB':>10}{'toast MiB':>10}"
+          f"{'total MiB':>10}{'rows':>12}")
     for t in s["per_table"][:14]:
-        print(f"{t['name']:<24}{t['heap']/1e6:>9.1f}{t['idx']/1e6:>10.1f}"
-              f"{t['toast']/1e6:>10.1f}{t['total']/1e6:>10.1f}{t['rows']:>12,}")
+        print(f"{t['name']:<24}{t['heap']/MIB:>9.1f}{t['idx']/MIB:>10.1f}"
+              f"{t['toast']/MIB:>10.1f}{t['total']/MIB:>10.1f}{t['rows']:>12,}")
 
     # fetch previous snapshot AND write the new one inside one connection
     with store.conn(S.neon_dsn) as c:
@@ -66,7 +65,7 @@ def main():
         return
 
     d = s["db_bytes"] - prev["db_bytes"]
-    print(f"\nchange since last snapshot ({str(prev['captured_at'])[:19]}): {d/1e6:+.2f} MB")
+    print(f"\nchange since last snapshot ({str(prev['captured_at'])[:19]}): {d/MIB:+.2f} MiB")
 
     pt = prev["per_table"]
     if isinstance(pt, str):
@@ -79,7 +78,7 @@ def main():
     if growth:
         print("\nper-table change (MEASURED growth vector — do not assume):")
         for name, delta in growth[:8]:
-            print(f"  {name:<24}{delta/1e6:+9.2f} MB")
+            print(f"  {name:<24}{delta/MIB:+9.2f} MiB")
     else:
         print("\nno per-table size change since last snapshot")
 

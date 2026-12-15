@@ -10,22 +10,10 @@ from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store, facts_store
-from asymx.ingest.sec import SEC, raw_fact_rows
+from asymx.ingest.sec import SEC, raw_fact_rows, SURVIVAL_TAGS
+from asymx import storage_guard
 
-NEW = {
-    "ShortTermInvestments", "MarketableSecuritiesCurrent",
-    "RestrictedCashAndCashEquivalentsAtCarryingValue",
-    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
-    "ShortTermBorrowings", "LongTermDebt", "ConvertibleDebt", "ConvertibleNotesPayable",
-    "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths",
-    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo",
-    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearThree",
-    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFour",
-    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFive",
-    "LongTermDebtMaturitiesRepaymentsOfPrincipalAfterYearFive",
-    "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent", "InterestExpenseDebt",
-    "WeightedAverageNumberOfSharesOutstandingBasic",
-}
+NEW = set(SURVIVAL_TAGS)
 
 
 def counts(dsn):
@@ -42,9 +30,13 @@ def main():
         active = c.execute("SELECT cik, ticker FROM companies WHERE active ORDER BY ticker").fetchall()
     before, size0 = counts(S.neon_dsn)
     print(f"=== SURVIVAL TAG BACKFILL · {len(active)} active companies · run {run_id} ===")
-    print(f"before: {sum(before.values()):,} rows · db {size0/1e6:,.0f} MB")
+    print(f"before: {sum(before.values()):,} rows · db {size0/1048576:,.0f} MiB")
     inserted = conflicts = errors = 0
+    if not storage_guard.check(S.neon_dsn, "backfill", "survival backfill"):
+        sys.exit(2)
     for i, r in enumerate(active, 1):
+        if i % 25 == 0 and not storage_guard.check(S.neon_dsn, "backfill", "survival backfill (mid-run)"):
+            print(f"stopped at {i-1}/{len(active)}; re-run later (idempotent)"); sys.exit(2)
         try:
             payload = raw_fact_rows(r["cik"], sec.companyfacts(r["cik"]))
             rec = facts_store.ingest_company(S.neon_dsn, r["cik"], r["ticker"], payload, run_id)
@@ -60,8 +52,8 @@ def main():
                    if t not in NEW and before.get(t, 0) != n}
     print("\n=== RESULT ===")
     print(f"rows: {sum(before.values()):,} -> {sum(after.values()):,} "
-          f"(+{sum(after.values())-sum(before.values()):,}) · db {size1/1e6:,.0f} MB "
-          f"({1000-size1/1e6:,.0f} MB headroom)")
+          f"(+{sum(after.values())-sum(before.values()):,}) · db {size1/1048576:,.0f} MiB "
+          f"({storage_guard.CAPACITY_MIB-size1/1048576:,.0f} MiB headroom)")
     print(f"errors: {errors} · conflicts recorded: {conflicts}")
     print("pre-existing tags changed: " + ("NONE" if not old_changed else str(old_changed)))
     for t in sorted(NEW, key=lambda t: -after.get(t, 0)):

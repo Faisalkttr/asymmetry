@@ -2,7 +2,7 @@ import os, sys, uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date, timedelta, datetime, timezone
 from asymx.config import S
-from asymx import store, universe, facts_store, quarterly
+from asymx import store, universe, facts_store, quarterly, storage_guard
 from asymx.ingest.sec import SEC, raw_fact_rows
 from asymx.ingest.prices import twelvedata_eod
 from asymx.ingest.fred import SERIES, fetch_vintage
@@ -192,6 +192,8 @@ def main():
     budget = max(S.price_budget - len(refresh_tickers), 0)
     print(f"stage C: {len(pass1)} eligible, budget {budget}, scan cap {SCAN_CAP}")
     for (r, a, b, cf) in pass1[:budget]:
+        if not storage_guard.check(S.neon_dsn, "bulk", "promotions"):
+            break
         try:
             rows, vend, prov, meta = universe.resolve_prices(r["ticker"])
             cc = universe.stage_c(rows, b[3]["shares"], False, meta, r["exchange"])
@@ -218,8 +220,12 @@ def main():
             break
 
     # ---- 5) facts + quarterly refresh (amendments included) ----
+    refreshed = 0
     for r in active:
         if r["cik"] in new_filing_ciks:
+            if refreshed % 10 == 0 and not storage_guard.check(S.neon_dsn, "bulk", "facts refresh"):
+                break
+            refreshed += 1
             try:
                 cf = sec.companyfacts(r["cik"])
                 rec = _ingest_facts(S.neon_dsn, r["cik"], r["ticker"], cf, today)

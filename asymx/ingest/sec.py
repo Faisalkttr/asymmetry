@@ -53,6 +53,24 @@ TAGS = [
 ]
 TAGSET = set(TAGS)
 
+# The 18 survival-risk tags are only ever read for the latest few fiscal years, so new
+# rows older than this are not ingested (storage cap). Older tags keep full history.
+SURVIVAL_TAGS = frozenset({
+    "ShortTermInvestments", "MarketableSecuritiesCurrent",
+    "RestrictedCashAndCashEquivalentsAtCarryingValue",
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+    "ShortTermBorrowings", "LongTermDebt", "ConvertibleDebt", "ConvertibleNotesPayable",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearThree",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFour",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFive",
+    "LongTermDebtMaturitiesRepaymentsOfPrincipalAfterYearFive",
+    "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent", "InterestExpenseDebt",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
+})
+SURVIVAL_RECENT_YEARS = 5
+
 
 def _norm_date(s):
     """SEC index dates are YYYYMMDD; ISO accepted too. Returns ISO or ''."""
@@ -227,8 +245,10 @@ def _dim_key(e):
     return str(d)
 
 
-def raw_fact_rows(cik, cf, source_kind="companyfacts"):
+def raw_fact_rows(cik, cf, source_kind="companyfacts", today=None):
     rows, source_count, skipped = [], 0, 0
+    t0 = today or date.today()
+    cutoff = date(t0.year - SURVIVAL_RECENT_YEARS, t0.month, min(t0.day, 28)).isoformat()
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json"
     for taxonomy, tags in (cf.get("facts") or {}).items():
         for tag, body in (tags or {}).items():
@@ -239,6 +259,8 @@ def raw_fact_rows(cik, cf, source_kind="companyfacts"):
                     source_count += 1
                     if "end" not in e or "filed" not in e:
                         skipped += 1; continue
+                    if tag in SURVIVAL_TAGS and str(e["end"]) < cutoff:
+                        skipped += 1; continue          # outside the survival look-back window
                     try:
                         val = float(e["val"])
                     except Exception:
