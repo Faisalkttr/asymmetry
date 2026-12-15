@@ -136,3 +136,6 @@ CREATE TABLE IF NOT EXISTS predictions(
 CREATE TABLE IF NOT EXISTS llm_budget(
   day DATE, provider TEXT, calls INT DEFAULT 0, tokens BIGINT DEFAULT 0,
   PRIMARY KEY (day, provider));
+
+-- Added by hand in production (used by jobs/quarantine_duration_defects.py); recorded here so fresh DBs match.
+ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantined BOOLEAN DEFAULT FALSE;

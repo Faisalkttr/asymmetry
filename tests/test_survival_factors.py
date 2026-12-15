@@ -91,13 +91,21 @@ def test_net_debt_missing_components_are_not_zero(monkeypatch):
     rows = [CASH(100e6), inst("LongTermDebt", 150e6)]
     st = R.net_debt(fs(rows))
     assert st.status == "UNKNOWN" and st.evidence["debt_unreported"]      # strict mode: no CLEARED
+    assert "INCOMPLETE_COMPONENTS" in st.evidence["flags"]
     monkeypatch.setattr(R, "STRICT_MINOR_DEBT_COMPONENTS", False)
     assert R.net_debt(fs(rows)).status == "CLEARED"
 
 
 def test_net_debt_lower_bound_can_trigger():
     st = R.net_debt(fs([CASH(100e6), inst("LongTermDebt", 400e6)]))
-    assert st.status == "TRIGGERED" and st.value == 300e6
+    assert st.status == "TRIGGERED" and st.value == 300e6 and "INCOMPLETE_COMPONENTS" in st.evidence["flags"]
+
+
+def test_net_debt_uses_unrestricted_cash_not_liquidity():
+    rows = [CASH(100e6), inst("ShortTermInvestments", 500e6), inst("LongTermDebt", 400e6)]
+    st = R.net_debt(fs(rows))
+    assert st.value == 300e6                                   # debt - cash only
+    assert st.evidence["net_debt_liquidity_basis"] == -200e6   # secondary, labelled
 
 
 def test_net_debt_no_debt_tags_unknown():
@@ -119,67 +127,129 @@ def sh(end_year, value, acc="K26", filed="2026-02-20"):
     return dur(B, value, f"{end_year}-01-01", f"{end_year}-12-31", filed, acc, unit="shares")
 
 
-def test_dilution_one_year_same_filing():
-    rows = [sh(2025, 112e6), sh(2024, 100e6)]
-    st = R.dilution(fs(rows), 1)
-    assert st.status == "TRIGGERED" and abs(st.value - 0.12) < 1e-9
+def shq(value, end, start, acc, filed):
+    return dur(B, value, start, end, filed, acc, unit="shares")
 
 
-def test_dilution_one_year_cleared():
-    st = R.dilution(fs([sh(2025, 105e6), sh(2024, 100e6)]), 1)
-    assert st.status == "CLEARED"
+def q3_pair(cur, prior, acc="Q3", filed="2026-11-01"):
+    return [shq(cur, "2026-09-30", "2026-07-01", acc, filed),
+            shq(prior, "2025-09-30", "2025-07-01", acc, filed)]
 
 
-def test_dilution_two_and_three_year_horizons():
+def test_one_year_over_10pct_is_watch_not_trigger():
+    st = R.dilution(fs(q3_pair(115e6, 100e6)), 1)
+    assert st.status == "CLEARED" and st.band == "WATCH" and abs(st.value - 0.15) < 1e-9
+
+
+def test_one_year_small_is_none():
+    st = R.dilution(fs(q3_pair(105e6, 100e6)), 1)
+    assert st.status == "CLEARED" and st.band == "NONE"
+
+
+def test_current_share_data_staleness_150_200():
+    # latest quarter ends 2026-09-30; asof moves it to 160 / 210 days old
+    rows = q3_pair(105e6, 100e6)
+    mid = R.dilution(fs(rows, asof="2027-03-09"), 1)
+    assert mid.status == "CLEARED" and "SHARE_DATA_STALE_WARNING" in mid.evidence["flags"]
+    old = R.dilution(fs(rows, asof="2027-04-29"), 1)
+    assert old.status == "UNKNOWN"
+
+
+def test_annual_data_alone_is_stale_for_current_one_year():
+    # FY2025 data is ~349 days old on 2026-12-15: UNKNOWN for CURRENT dilution
+    assert R.dilution(fs([sh(2025, 112e6), sh(2024, 100e6)]), 1).status == "UNKNOWN"
+
+
+def test_annualized_bands():
+    def go(final):
+        rows = [sh(2025, final), sh(2024, 100e6), sh(2023, 100e6)]  # 2y: final/100 over 2 years
+        return R.dilution(fs(rows), 2)
+    none, watch = go(100e6 * 1.04 ** 2), go(100e6 * 1.08 ** 2)
+    high, severe = go(100e6 * 1.12 ** 2), go(100e6 * 1.21 ** 2)
+    assert (none.status, none.band) == ("CLEARED", "NONE")
+    assert (watch.status, watch.band) == ("CLEARED", "WATCH")
+    assert (high.status, high.band) == ("TRIGGERED", "HIGH")
+    assert (severe.status, severe.band) == ("TRIGGERED", "SEVERE")
+    assert abs(high.value - 0.12) < 1e-9 and abs(high.evidence["annualized"] - 0.12) < 1e-9
+
+
+def test_three_year_horizon_annualized():
     rows = [sh(2025, 130e6), sh(2024, 110e6), sh(2023, 105e6), sh(2022, 100e6)]
-    f = fs(rows)
-    assert R.dilution(f, 3).status == "TRIGGERED" and abs(R.dilution(f, 3).value - 0.30) < 1e-9
-    assert R.dilution(f, 2).value == 130 / 105 - 1
-
-
-def test_dilution_summary_falls_back_to_two_year_and_unknown():
-    s = R.dilution_summary(fs([sh(2025, 110e6), sh(2024, 100e6), sh(2023, 100e6)]))
-    assert s["multi_year"].evidence["horizon_years"] == 2
-    s = R.dilution_summary(fs([sh(2025, 110e6), sh(2024, 100e6)]))
-    assert s["multi_year"].status == "UNKNOWN"
+    st = R.dilution(fs(rows), 3)
+    assert abs(st.value - (1.3 ** (1 / 3) - 1)) < 1e-9 and st.band == "WATCH"
 
 
 def test_dilution_later_filing_invisible_before_filed():
-    rows = [sh(2025, 112e6), sh(2024, 100e6),
-            sh(2026, 200e6, acc="K27", filed="2027-02-20"), sh(2025, 190e6, acc="K27", filed="2027-02-20")]
-    st = R.dilution(fs(rows), 1)
-    assert st.evidence["latest"]["accession"] == "K26"
+    rows = [sh(2025, 112e6), sh(2024, 100e6), sh(2023, 100e6),
+            sh(2026, 300e6, acc="K27", filed="2027-02-20"), sh(2025, 150e6, acc="K27", filed="2027-02-20")]
+    assert R.dilution(fs(rows), 2).evidence["source_accession"] == "K26"
 
 
-def test_dilution_split_restated_comparatives_same_filing():
-    # a 2:1 split is already reflected in both years of the SAME filing: no false dilution
-    st = R.dilution(fs([sh(2025, 202e6), sh(2024, 200e6)]), 1)
-    assert st.status == "CLEARED" and st.value < 0.02
+def test_dilution_pairs_never_mix_filings():
+    # year-ago value only in a different filing -> no pair
+    rows = [sh(2025, 112e6, acc="K26"), sh(2024, 100e6, acc="K25", filed="2025-02-20")]
+    assert R.dilution(fs(rows), 2).status == "UNKNOWN"
 
 
-def test_dilution_stale_unknown():
+def test_split_restated_comparatives_same_filing():
+    st = R.dilution(fs([sh(2025, 202e6), sh(2024, 200e6), sh(2023, 198e6)]), 2)
+    assert st.status == "CLEARED" and st.band == "NONE"
+
+
+def test_share_discontinuity_is_unknown_verify():
+    st = R.dilution(fs(q3_pair(300e6, 100e6)), 1)
+    assert st.status == "UNKNOWN" and st.band == "VERIFY"
+    assert "SHARE_DISCONTINUITY_QUARANTINE_FOR_VERIFICATION" in st.evidence["flags"]
+    rev = R.dilution(fs(q3_pair(30e6, 100e6)), 1)
+    assert rev.status == "UNKNOWN" and rev.band == "VERIFY"
+
+
+def test_dilution_old_history_unknown():
     old = [dur(B, 100e6, "2022-01-01", "2022-12-31", "2023-02-20", "K23", "shares"),
            dur(B, 90e6, "2021-01-01", "2021-12-31", "2023-02-20", "K23", "shares")]
     assert R.dilution(fs(old), 1).status == "UNKNOWN"
-
-
-def test_dilution_large_change_flagged_not_hidden():
-    st = R.dilution(fs([sh(2025, 300e6), sh(2024, 100e6)]), 1)
-    assert st.status == "TRIGGERED" and "LARGE_CHANGE_VERIFY_MERGER_OR_CLASS_CHANGE" in st.evidence["flags"]
 
 
 def test_dilution_absent_unknown():
     assert R.dilution(fs([]), 1).status == "UNKNOWN"
 
 
+def test_assessment_fields_and_fallback_to_two_year():
+    rows = [sh(2025, 110e6), sh(2024, 100e6), sh(2023, 100e6)] + q3_pair(104e6, 100e6)
+    a = R.dilution_assessment(fs(rows))
+    e = a.evidence
+    assert a.status in ("CLEARED", "TRIGGERED") and e["measurement_period_years"] == 2
+    assert e["dilution_3y"] is None and e["dilution_2y"] is not None and e["dilution_1y"] is not None
+    assert e["share_basis"] == "basic_weighted_average" and e["source_accession"] == "K26"
+    assert abs(e["annualized_dilution"] - (1.1 ** 0.5 - 1)) < 1e-9
+
+
+def test_assessment_one_year_watch_with_no_multi_year_stays_unknown_watch():
+    a = R.dilution_assessment(fs(q3_pair(115e6, 100e6)))
+    assert a.status == "UNKNOWN" and a.band == "WATCH" and a.evidence["annualized_dilution"] is None
+
+
+def test_assessment_watch_never_escalates_to_trigger():
+    rows = [sh(2025, 100e6), sh(2024, 100e6), sh(2023, 100e6)] + q3_pair(115e6, 100e6)
+    a = R.dilution_assessment(fs(rows))
+    assert a.status == "CLEARED" and a.band == "WATCH"
+
+
+def test_assessment_discontinuity_wins():
+    a = R.dilution_assessment(fs(q3_pair(300e6, 100e6)))
+    assert a.status == "UNKNOWN" and a.band == "VERIFY"
+
+
 # ---------------- post-filing issuance ----------------
 def test_post_filing_issuance_cases():
     bs = inst("CommonStockSharesOutstanding", 100e6, end="2026-09-30", unit="shares")
     cv = lambda v: inst("EntityCommonStockSharesOutstanding", v, end="2026-10-25", unit="shares")
-    assert R.post_filing_issuance(fs([bs, cv(105e6)])).status == "CLEARED"
-    assert R.post_filing_issuance(fs([bs, cv(115e6)])).status == "TRIGGERED"
+    ok = R.post_filing_issuance(fs([bs, cv(105e6)]))
+    assert (ok.status, ok.band) == ("CLEARED", "NONE")
+    warn = R.post_filing_issuance(fs([bs, cv(115e6)]))
+    assert (warn.status, warn.band) == ("CLEARED", "WATCH")       # a warning, never a trigger
     big = R.post_filing_issuance(fs([bs, cv(300e6)]))
-    assert big.status == "UNKNOWN" and big.evidence["flags"]
+    assert (big.status, big.band) == ("UNKNOWN", "VERIFY") and big.evidence["flags"]
     assert R.post_filing_issuance(fs([bs])).status == "UNKNOWN"
 
 
@@ -207,6 +277,31 @@ def test_financing_dependency_missing_debt_info_unknown():
     assert R.financing_dependency(fs(rows)).status == "UNKNOWN"
 
 
+def _burner(cash):
+    return [CASH(cash)] + ttm_rows(OCF, -120e6, -90e6, -90e6) + ttm_rows(CAPEX, 10e6, 8e6, 8e6) \
+        + [inst("DebtCurrent", 0)]
+
+
+def test_financing_low_liquidity_does_not_escape_trigger():
+    st = R.financing_dependency(fs(_burner(900_000)))        # $0.9M liquidity, $130M shortfall
+    assert st.status == "TRIGGERED" and st.value is None and st.evidence["ratio"] is None
+    assert "LOW_LIQUIDITY_DENOMINATOR" in st.evidence["flags"]
+    assert st.evidence["fcf_shortfall"] == 130e6 and st.evidence["liquidity"] == 900_000
+    assert st.evidence["shortfall_basis"] == "trailing_12m_proxy"
+
+
+def test_financing_low_liquidity_no_shortfall_is_not_cleared():
+    rows = [CASH(500_000)] + ttm_rows(OCF, 50e6, 30e6, 30e6) + ttm_rows(CAPEX, 1e6, 1e6, 1e6) \
+        + [inst("DebtCurrent", 0)]
+    st = R.financing_dependency(fs(rows))
+    assert st.status == "UNKNOWN" and "LOW_LIQUIDITY_DENOMINATOR" in st.evidence["flags"]
+
+
+def test_financing_at_floor_computes_ratio():
+    st = R.financing_dependency(fs(_burner(1_000_000)))
+    assert st.evidence["ratio"] == 130.0 and st.status == "TRIGGERED"
+
+
 def test_financing_dependency_zero_liquidity_json_safe():
     rows = [CASH(0)] + ttm_rows(OCF, -120e6, -90e6, -90e6) + ttm_rows(CAPEX, 10e6, 8e6, 8e6) \
         + [inst("DebtCurrent", 0)]
@@ -218,7 +313,7 @@ def test_financing_dependency_zero_liquidity_json_safe():
 def test_all_absent_unknown_and_json_safe():
     f = fs([])
     out = [R.net_debt(f), R.financing_dependency(f), R.post_filing_issuance(f)]
-    out += list(R.cash_runway(f).values()) + list(R.dilution_summary(f).values())
+    out += list(R.cash_runway(f).values()) + [R.dilution_assessment(f)]
     for st in out:
         assert st.status == "UNKNOWN" and st.value is None
         json.dumps(st.to_dict(), allow_nan=False)
