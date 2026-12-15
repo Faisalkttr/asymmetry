@@ -51,3 +51,10 @@ def test_delete_requires_gate_text_in_job():
                             "jobs", "archive_facts.py")).read()
     assert src.index("confirm_token") < src.index("DELETE FROM facts_raw")
     assert src.count("DELETE FROM facts_raw WHERE raw_fact_id = ANY") == 1   # ids from the archive only
+
+
+def test_status_files_live_outside_the_lockable_archive_prefix():
+    assert A.chunk_key(2017, 2015).startswith("archive/")
+    assert A.manifest_key(2017).startswith("archive/")
+    assert A.verified_key(2017).startswith("archive-status/")
+    assert A.deleted_key(2017).startswith("archive-status/")

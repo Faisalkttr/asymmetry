@@ -35,9 +35,11 @@ def export(obj, before):
                                 ORDER BY raw_fact_id""", (date(y, 1, 1), date(y + 1, 1, 1))).fetchall()
             body, sha, n = A.encode_chunk(rows)
             key = A.chunk_key(before, y)
-            if obj.exists(key) and A.sha256(obj.get(key)) != sha:
-                raise SystemExit(f"{key} already exists with different content — refusing to overwrite")
-            obj.put(key, body, "application/gzip")
+            if obj.exists(key):
+                if A.sha256(obj.get(key)) != sha:
+                    raise SystemExit(f"{key} already exists with different content — refusing to overwrite")
+            else:                              # never re-put an identical object (a bucket lock would refuse)
+                obj.put(key, body, "application/gzip")
             chunks.append(dict(year=y, key=key, rows=n, bytes=len(body), sha256=sha,
                                min_id=rows[0]["raw_fact_id"], max_id=rows[-1]["raw_fact_id"]))
             total += n
@@ -45,7 +47,10 @@ def export(obj, before):
         nonnull = c.execute("SELECT COUNT(*) n FROM facts_raw WHERE period_end IS NULL").fetchone()["n"]
     man = dict(table="facts_raw", before_year=before, total_rows=total, chunks=chunks,
                created_at=datetime.now(timezone.utc).isoformat(), rows_with_null_period_end_not_archived=nonnull)
-    obj.put(A.manifest_key(before), json.dumps(man, indent=1).encode(), "application/json")
+    if obj.exists(A.manifest_key(before)):
+        print("manifest already exists — left untouched (delete the cut-year folder to re-export)")
+    else:
+        obj.put(A.manifest_key(before), json.dumps(man, indent=1).encode(), "application/json")
     print(f"manifest written · {total:,} rows · {sum(x['bytes'] for x in chunks)/1048576:.1f} MiB compressed")
 
 

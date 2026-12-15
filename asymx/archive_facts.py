@@ -47,11 +47,11 @@ def manifest_key(before_year):
 
 
 def verified_key(before_year):
-    return f"archive/facts_raw/before-{before_year}/verified.json"
+    return f"archive-status/facts_raw/before-{before_year}/verified.json"
 
 
 def deleted_key(before_year):
-    return f"archive/facts_raw/before-{before_year}/deleted.json"
+    return f"archive-status/facts_raw/before-{before_year}/deleted.json"
 
 
 def confirm_token(before_year, manifest_sha):
