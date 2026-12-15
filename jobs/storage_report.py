@@ -17,9 +17,12 @@ def main():
     with store.conn(S.neon_dsn) as c:
         c.execute("SET TRANSACTION READ ONLY")
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
-        print(f"DB {db/MIB:,.1f} MiB · level {storage_guard.level(db)} · "
-              f"headroom to {storage_guard.SUSPEND_BULK_MIB} MiB: {storage_guard.SUSPEND_BULK_MIB-db/MIB:,.1f} · "
-              f"to {storage_guard.CAPACITY_MIB} MiB: {storage_guard.CAPACITY_MIB-db/MIB:,.1f}")
+        print(f"DB {storage_guard.describe(db)} · level {storage_guard.level(db)}")
+        print(f"headroom to 800 MB stop: {(storage_guard.STOP_BACKFILL_BYTES-db)/1e6:,.1f} MB "
+              f"({(storage_guard.STOP_BACKFILL_BYTES-db)/MIB:,.1f} MiB) · "
+              f"to 850 MB suspend: {(storage_guard.SUSPEND_BULK_BYTES-db)/1e6:,.1f} MB "
+              f"({(storage_guard.SUSPEND_BULK_BYTES-db)/MIB:,.1f} MiB) · "
+              f"to capacity: {(storage_guard.CAPACITY_BYTES-db)/1e6:,.1f} MB")
 
         print("\n== tables (heap / indexes / toast / live / dead rows) ==")
         for t in c.execute("""
@@ -59,7 +62,8 @@ def main():
         print(f"REINDEX CONCURRENTLY of the largest index: ~{biggest/MIB:,.0f} MiB free needed")
         print(f"pg_repack / VACUUM FULL of facts_raw: ~{(heap+idx_total)/MIB:,.0f} MiB free needed "
               f"(table + indexes rebuilt beside the old copy)")
-        print(f"free before the capacity limit: {storage_guard.CAPACITY_MIB-db/MIB:,.0f} MiB")
+        free = storage_guard.CAPACITY_BYTES - db
+        print(f"free before the capacity limit: {free/1e6:,.0f} MB ({free/MIB:,.0f} MiB)")
 
 
 if __name__ == "__main__":

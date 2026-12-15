@@ -22,7 +22,7 @@ def main():
                            FROM facts_raw""").fetchone()
         per_row = tot["b"] / max(tot["n"], 1)
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
-        print(f"DB {db/MIB:,.1f} MiB · facts_raw {tot['n']:,} rows · {per_row:,.0f} bytes/row")
+        print(f"DB {storage_guard.describe(db)} · facts_raw {tot['n']:,} rows · {per_row:,.0f} bytes/row")
         print("\nimpossible period_end (> 1 year in the future) — quarantine candidates:")
         for r in c.execute("""SELECT raw_fact_id, cik, tag, period_end, filed_at, accession, value
                               FROM facts_raw WHERE period_end > %s ORDER BY period_end""",

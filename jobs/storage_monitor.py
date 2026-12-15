@@ -12,7 +12,7 @@ from asymx import store
 
 from asymx import storage_guard
 MIB = storage_guard.MIB
-CAPACITY_BYTES = storage_guard.CAPACITY_MIB * MIB      # MiB basis, same as pg_size_pretty
+CAPACITY_BYTES = storage_guard.CAPACITY_BYTES           # decimal bytes (see storage_guard)
 
 
 def _level(pct):
@@ -42,7 +42,7 @@ def snapshot():
 
 def main():
     s = snapshot()
-    print(f"DB {s['db_bytes']/MIB:.1f} MiB / {CAPACITY_BYTES/MIB:.0f} MiB = {s['pct']}%  "
+    print(f"DB {storage_guard.describe(s['db_bytes'])} · capacity {CAPACITY_BYTES/1e6:,.0f} MB = {s['pct']}%  "
           f"-> {s['action_level']}")
     print(f"{'table':<24}{'heap MiB':>9}{'index MiB':>10}{'toast MiB':>10}"
           f"{'total MiB':>10}{'rows':>12}")

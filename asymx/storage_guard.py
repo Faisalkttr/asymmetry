@@ -1,24 +1,37 @@
 """Storage guard: turns the client's storage rules into code the pipeline obeys.
 
-Units: MiB (1,048,576 bytes), the same unit as pg_size_pretty / pg_database_size queries.
-  >= 800 MiB  -> nonessential backfills stop
-  >= 850 MiB  -> bulk ingestion (promotions, facts refresh) is suspended
+THRESHOLDS ARE DECIMAL BYTES (1 MB = 1,000,000 bytes), the stricter reading, until the client
+states the unit in writing. The convention before 47bd6c1 was decimal as well. In MiB (the unit
+pg_size_pretty prints) the lines are 762.9 MiB and 810.6 MiB.
+  >= 800 MB  -> nonessential backfills stop
+  >= 850 MB  -> bulk ingestion (promotions, facts refresh) is suspended
+Every message prints bytes, MB and MiB together with a UTC timestamp, so no figure is ambiguous.
 Immutable point-in-time history is never deleted by this module; it only REFUSES to grow.
 """
 import os
+from datetime import datetime, timezone
 
 MIB = 1024 * 1024
-STOP_BACKFILL_MIB = 800
-SUSPEND_BULK_MIB = 850
-MONITOR_MIB = 750
-CAPACITY_MIB = int((os.environ.get("NEON_CAPACITY_MIB") or "1000").strip())
+STOP_BACKFILL_BYTES = 800_000_000
+SUSPEND_BULK_BYTES = 850_000_000
+MONITOR_BYTES = 750_000_000
+CAPACITY_BYTES = int((os.environ.get("NEON_CAPACITY_BYTES") or "1000000000").strip())
+# MiB equivalents, for display only
+STOP_BACKFILL_MIB = STOP_BACKFILL_BYTES / MIB
+SUSPEND_BULK_MIB = SUSPEND_BULK_BYTES / MIB
+MONITOR_MIB = MONITOR_BYTES / MIB
+CAPACITY_MIB = CAPACITY_BYTES / MIB
+
+
+def describe(b, now=None):
+    t = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"{int(b):,} bytes = {b/1e6:,.1f} MB = {b/MIB:,.1f} MiB at {t}"
 
 
 def level(db_bytes):
-    mib = db_bytes / MIB
-    if mib >= SUSPEND_BULK_MIB: return "SUSPEND_BULK_INGESTION"
-    if mib >= STOP_BACKFILL_MIB: return "STOP_NONESSENTIAL_BACKFILL"
-    if mib >= MONITOR_MIB: return "DAILY_MONITORING"
+    if db_bytes >= SUSPEND_BULK_BYTES: return "SUSPEND_BULK_INGESTION"
+    if db_bytes >= STOP_BACKFILL_BYTES: return "STOP_NONESSENTIAL_BACKFILL"
+    if db_bytes >= MONITOR_BYTES: return "DAILY_MONITORING"
     return "NORMAL"
 
 
@@ -30,16 +43,17 @@ def db_bytes(dsn):
 
 def allowed(db_b, purpose):
     """purpose: 'bulk' (daily promotions / facts refresh) or 'backfill' (nonessential)."""
-    limit = SUSPEND_BULK_MIB if purpose == "bulk" else STOP_BACKFILL_MIB
-    return db_b / MIB < limit
+    return db_b < (SUSPEND_BULK_BYTES if purpose == "bulk" else STOP_BACKFILL_BYTES)
 
 
 def check(dsn, purpose, what=""):
-    """Returns True when growth is allowed. Prints a loud line when it is not."""
+    """Returns True when growth is allowed. Always prints one line with bytes, MB, MiB, time."""
     b = db_bytes(dsn)
     ok = allowed(b, purpose)
-    if not ok:
-        lim = SUSPEND_BULK_MIB if purpose == "bulk" else STOP_BACKFILL_MIB
-        print(f"STORAGE GUARD: {what or purpose} blocked — db {b/MIB:,.0f} MiB >= {lim} MiB "
+    lim = SUSPEND_BULK_BYTES if purpose == "bulk" else STOP_BACKFILL_BYTES
+    if ok:
+        print(f"STORAGE GUARD ok: {what or purpose} · {describe(b)} · limit {lim/1e6:,.0f} MB ({level(b)})")
+    else:
+        print(f"STORAGE GUARD: {what or purpose} blocked — {describe(b)} >= limit {lim/1e6:,.0f} MB "
               f"({level(b)}). Nothing deleted; growth refused.")
     return ok

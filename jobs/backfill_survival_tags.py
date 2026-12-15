@@ -30,7 +30,7 @@ def main():
         active = c.execute("SELECT cik, ticker FROM companies WHERE active ORDER BY ticker").fetchall()
     before, size0 = counts(S.neon_dsn)
     print(f"=== SURVIVAL TAG BACKFILL · {len(active)} active companies · run {run_id} ===")
-    print(f"before: {sum(before.values()):,} rows · db {size0/1048576:,.0f} MiB")
+    print(f"before: {sum(before.values()):,} rows · db {storage_guard.describe(size0)}")
     inserted = conflicts = errors = 0
     if not storage_guard.check(S.neon_dsn, "backfill", "survival backfill"):
         sys.exit(2)
@@ -52,8 +52,8 @@ def main():
                    if t not in NEW and before.get(t, 0) != n}
     print("\n=== RESULT ===")
     print(f"rows: {sum(before.values()):,} -> {sum(after.values()):,} "
-          f"(+{sum(after.values())-sum(before.values()):,}) · db {size1/1048576:,.0f} MiB "
-          f"({storage_guard.CAPACITY_MIB-size1/1048576:,.0f} MiB headroom)")
+          f"(+{sum(after.values())-sum(before.values()):,}) · db {storage_guard.describe(size1)} "
+          f"({(storage_guard.CAPACITY_BYTES-size1)/1e6:,.0f} MB headroom)")
     print(f"errors: {errors} · conflicts recorded: {conflicts}")
     print("pre-existing tags changed: " + ("NONE" if not old_changed else str(old_changed)))
     for t in sorted(NEW, key=lambda t: -after.get(t, 0)):

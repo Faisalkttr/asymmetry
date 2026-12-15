@@ -7,28 +7,45 @@ from asymx.ingest import sec
 M = g.MIB
 
 
-def test_levels_use_mib_thresholds():
-    assert g.level(700 * M) == "NORMAL"
-    assert g.level(760 * M) == "DAILY_MONITORING"
-    assert g.level(800 * M) == "STOP_NONESSENTIAL_BACKFILL"
-    assert g.level(850 * M) == "SUSPEND_BULK_INGESTION"
-    # the backfill job's old decimal "803 MB" was 766 MiB: still below the stop line
-    assert g.level(803_000_000) == "DAILY_MONITORING"
+def test_thresholds_are_decimal_bytes_and_stricter_than_mib():
+    assert g.STOP_BACKFILL_BYTES == 800_000_000 and g.SUSPEND_BULK_BYTES == 850_000_000
+    assert abs(g.STOP_BACKFILL_MIB - 762.94) < 0.01 and abs(g.SUSPEND_BULK_MIB - 810.62) < 0.01
+
+
+def test_levels():
+    assert g.level(700_000_000) == "NORMAL"
+    assert g.level(760_000_000) == "DAILY_MONITORING"
+    assert g.level(799_999_999) == "DAILY_MONITORING"
+    assert g.level(800_000_000) == "STOP_NONESSENTIAL_BACKFILL"
+    assert g.level(849_999_999) == "STOP_NONESSENTIAL_BACKFILL"
+    assert g.level(850_000_000) == "SUSPEND_BULK_INGESTION"
+    # the real database on 16 Dec: 765.9 MiB is 803.1 MB, so it is already in the stop band
+    assert g.level(int(765.9 * M)) == "STOP_NONESSENTIAL_BACKFILL"
 
 
 def test_allowed_by_purpose():
-    assert g.allowed(820 * M, "bulk") and not g.allowed(820 * M, "backfill")
-    assert not g.allowed(850 * M, "bulk") and not g.allowed(850 * M, "backfill")
-    assert g.allowed(799 * M, "backfill")
+    assert g.allowed(820_000_000, "bulk") and not g.allowed(820_000_000, "backfill")
+    assert not g.allowed(850_000_000, "bulk") and not g.allowed(850_000_000, "backfill")
+    assert g.allowed(799_000_000, "backfill")
+    assert g.allowed(int(765.9 * M), "bulk") and not g.allowed(int(765.9 * M), "backfill")
 
 
-def test_check_refuses_loudly(monkeypatch, capsys):
-    monkeypatch.setattr(g, "db_bytes", lambda dsn: 860 * M)
+def test_describe_prints_bytes_mb_mib_and_utc_time():
+    from datetime import datetime, timezone
+    d = g.describe(803_100_000, datetime(2026, 12, 16, 0, 30, 0, tzinfo=timezone.utc))
+    assert "803,100,000 bytes" in d and "803.1 MB" in d and "765.9 MiB" in d
+    assert d.endswith("at 2026-12-16T00:30:00Z")
+
+
+def test_check_refuses_loudly_and_reports_ok(monkeypatch, capsys):
+    monkeypatch.setattr(g, "db_bytes", lambda dsn: 860_000_000)
     assert g.check("x", "bulk", "promotions") is False
     out = capsys.readouterr().out
     assert "STORAGE GUARD" in out and "promotions" in out and "Nothing deleted" in out
-    monkeypatch.setattr(g, "db_bytes", lambda dsn: 700 * M)
+    assert "860,000,000 bytes" in out and "MB" in out and "MiB" in out
+    monkeypatch.setattr(g, "db_bytes", lambda dsn: 700_000_000)
     assert g.check("x", "bulk") is True
+    assert "STORAGE GUARD ok" in capsys.readouterr().out
 
 
 def _cf(tag, ends, unit="USD"):
