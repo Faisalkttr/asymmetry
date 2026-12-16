@@ -1,26 +1,21 @@
-"""Quarantine duration defects — client condition 2.
+"""Quarantine duration defects — client condition 2 (recoded 2026-12-17).
 
-The 63 observations missing period_start are genuine defects (not legitimate instants).
-This job:
-  1. Identifies them by tag + NULL period_start
-  2. Flags them as quarantined in facts_raw
-  3. Confirms they are the expected defect tags (not revenue tags)
-  4. Confirms quarterly_revenue row count is stable
+History: 63 defect rows (defect tags, NULL period_start) were flagged on 14 Dec.
+On 16 Dec the pre-2017 archive removed 12 of them from the hot database; they
+live in the R2 archive, manifest-verified. Hot expectation is therefore 51.
 
-DB-only, zero credits.
+The real guarantee is a PROPERTY, not a count:
+    no defect-tag row with NULL period_start may sit unquarantined in facts_raw.
 
-Note: We do NOT join facts_raw to quarterly_revenue to check for leaks, because
-quarterly_revenue does not have a tag column, and companies have legitimate revenue
-facts and quarantined non-revenue facts for the same period_end dates. That join
-produces false positives. Instead, we verify architecturally: the 8 defect tags
-are not in REV_TAGS, so quarterly_series (which hardcodes REV_TAGS) cannot process them.
+This job re-flags anything new, proves the property, reports the breakdown,
+and warns (without failing) if the hot count drifts from 51.
+DB-only. Zero credits, zero price lookups, no schema changes.
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 
-# The 63 defects identified by classify_duration.py
 DEFECT_TAGS = [
     "ShareBasedCompensation",
     "ResearchAndDevelopmentExpense",
@@ -29,61 +24,60 @@ DEFECT_TAGS = [
     "NetIncomeLoss",
     "IncomeTaxExpenseBenefit",
     "InterestExpense",
-    "Revenues",  # This is the 1 defect with a revenue tag name, but it has NULL period_start
+    "Revenues",
 ]
+
+ORIGINAL_TOTAL = 63     # flagged 14 Dec
+ARCHIVED_PRE_2017 = 12  # removed by the 16 Dec archive, verified in its manifest
+HOT_EXPECTED = ORIGINAL_TOTAL - ARCHIVED_PRE_2017  # 51
 
 
 def main():
     with store.conn(S.neon_dsn) as c:
-        # Flag the 63 defects
         flagged = c.execute("""
-            UPDATE facts_raw
-            SET quarantined = TRUE
+            UPDATE facts_raw SET quarantined = TRUE
             WHERE tag = ANY(%s) AND period_start IS NULL
+              AND COALESCE(quarantined, FALSE) = FALSE
             RETURNING cik, tag, period_end""", (DEFECT_TAGS,)).fetchall()
         c.commit()
 
-    print(f"=== QUARANTINE APPLIED ===")
-    print(f"flagged {len(flagged)} rows as quarantined")
+    print("=== QUARANTINE APPLIED ===")
+    print(f"newly flagged this run: {len(flagged)}")
 
-    # Verify exactly 63 rows are quarantined
     with store.conn(S.neon_dsn) as c:
-        total_quarantined = c.execute(
+        unquarantined = c.execute("""
+            SELECT COUNT(*) n FROM facts_raw
+            WHERE tag = ANY(%s) AND period_start IS NULL
+              AND COALESCE(quarantined, FALSE) = FALSE""", (DEFECT_TAGS,)).fetchone()["n"]
+        hot = c.execute(
             "SELECT COUNT(*) n FROM facts_raw WHERE quarantined = TRUE").fetchone()["n"]
-        
-    print(f"\ntotal quarantined rows: {total_quarantined}")
-    if total_quarantined != 63:
-        print(f"  WARNING: expected 63, got {total_quarantined}")
-    
-    # Verify all quarantined rows are from the expected defect tags
-    with store.conn(S.neon_dsn) as c:
-        quarantined_tags = c.execute("""
-            SELECT tag, COUNT(*) n 
-            FROM facts_raw 
-            WHERE quarantined = TRUE 
-            GROUP BY tag 
-            ORDER BY n DESC""").fetchall()
-    
-    print(f"\nquarantined tags breakdown:")
-    for r in quarantined_tags:
+        breakdown = c.execute("""
+            SELECT tag, COUNT(*) n FROM facts_raw
+            WHERE quarantined = TRUE GROUP BY tag ORDER BY n DESC""").fetchall()
+        qr_rows = c.execute("SELECT COUNT(*) n FROM quarterly_revenue").fetchone()["n"]
+
+    print(f"\nTHE PROPERTY: unquarantined defect rows remaining = {unquarantined}")
+    if unquarantined != 0:
+        print("  ERROR: a defect row with NULL period_start is unquarantined.")
+        raise SystemExit(1)
+    print("  PASS: every defect row with NULL period_start is quarantined.")
+
+    print(f"\nhot quarantined rows: {hot} (expected {HOT_EXPECTED} = "
+          f"{ORIGINAL_TOTAL} original - {ARCHIVED_PRE_2017} archived)")
+    if hot != HOT_EXPECTED:
+        print(f"  WARNING: drift from expectation. Reconcile against the archive "
+              f"manifest before trusting downstream counts.")
+
+    print("\nbreakdown:")
+    for r in breakdown:
         print(f"  {r['tag']:<50} {r['n']:>3}")
-    
-    # Verify quarterly_revenue row count is stable
-    with store.conn(S.neon_dsn) as c:
-        qr_count = c.execute("SELECT COUNT(*) n FROM quarterly_revenue").fetchone()["n"]
-    
-    print(f"\nquarterly_revenue rows: {qr_count:,}")
-    print(f"  (expected ~24,530; stable across runs)")
-    
-    # Architectural guarantee
-    print(f"\n=== ARCHITECTURAL VERIFICATION ===")
-    print(f"The 8 defect tags are NOT in REV_TAGS (Revenues, RevenueFromContractWithCustomer...).")
-    print(f"quarterly_series hardcodes REV_TAGS, so it cannot process these 63 facts.")
-    print(f"Zero quarantined facts can enter quarterly_revenue or factors.py.")
-    
-    print(f"\n=== QUARANTINE COMPLETE ===")
-    print(f"The 63 duration defects are flagged and architecturally excluded.")
-    print(f"Regression test: tests/test_duration_quarantine.py")
+
+    print(f"\nquarterly_revenue rows: {qr_rows:,}")
+    print("  architectural note: the 8 defect tags are not in REV_TAGS, and the")
+    print("  derivation requires period_start, so quarantined rows cannot enter")
+    print("  quarterly_revenue. The flag is defence in depth, not the only wall.")
+
+    print("\n=== QUARANTINE COMPLETE ===")
 
 
 if __name__ == "__main__":
