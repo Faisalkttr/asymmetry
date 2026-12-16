@@ -36,6 +36,9 @@ def test_depth_windows():
 
 def test_na_rules():
     assert Q.na_override("gross_margin", "6010", True) is not None      # financial SIC
+    assert Q.na_override("gross_margin", "6798", True) is not None      # REIT SIC (excluded by policy)
+    for sic in ("6794", "6792", "6510", "6500", "6531"):                # operating businesses
+        assert Q.na_override("gross_margin", sic, True) is None, sic
     assert Q.na_override("gross_margin", "3674", False) == "no_revenue_in_history"
     assert Q.na_override("sbc_burden", "3674", True) is None            # absent SBC is UNKNOWN
     assert Q.na_override("cash_conversion", "2834", False) is None      # not revenue-denominated

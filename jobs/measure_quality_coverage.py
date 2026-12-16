@@ -50,7 +50,11 @@ FACTORS = {
 RATIO_FACTORS = {"gross_margin": ("num", "den"), "operating_margin": ("num", "den"),
                  "sbc_burden": ("sbc", "den"), "capital_efficiency": ("den", "assets")}
 REV_DENOMINATED = {"gross_margin", "operating_margin", "sbc_burden", "capital_efficiency"}
-FINANCIAL_SIC_DIVISIONS = {"60", "61", "62", "63", "64", "65", "67"}
+# Narrow on purpose (16 Dec 2026): SIC 6000-6499 and the REIT/shell codes are already excluded
+# from the universe by policy v1.4. Real-estate operators (65xx) and 6792/6794 (royalty land,
+# patent owners) are operating businesses; their factors are computed, or UNKNOWN when a tag is missing.
+FINANCIAL_SIC_RANGE = ("6000", "6499")
+INAPPLICABLE_SICS = {"6738", "6770", "6798"}
 
 
 def _d(s):
@@ -129,10 +133,12 @@ def points_in_window(pts, years, asof):
 
 def na_override(factor, sic, rev_ever):
     """NOT_APPLICABLE rule table v1. Absence of a tag is UNKNOWN, never NA."""
-    div = (sic or "")[:2]
-    if div in FINANCIAL_SIC_DIVISIONS and factor in (
+    sic = (sic or "")
+    financial = bool(sic) and (FINANCIAL_SIC_RANGE[0] <= sic <= FINANCIAL_SIC_RANGE[1]
+                               or sic in INAPPLICABLE_SICS)
+    if financial and factor in (
             "gross_margin", "operating_margin", "capital_efficiency"):
-        return "sector financial/REIT: margin and capital-efficiency concepts inapplicable"
+        return "financial/REIT/shell SIC: margin and capital-efficiency concepts inapplicable"
     if not rev_ever and factor in REV_DENOMINATED:
         return "no_revenue_in_history"
     return None
@@ -288,6 +294,10 @@ def main():
                     row[f"{f}_computable"] = state in ("AVAILABLE", "PARTIAL")
                     row[f"{f}_reasons"] = "; ".join(reasons)
         csv_rows.append(row)
+
+    re_sic = [c for c in companies if (c["sic"] or "")[:2] in ("65", "67")]
+    print(f"\n=== REAL-ESTATE / 679x SIC NAMES FOR THE REIT DECISION ({len(re_sic)}) ===")
+    print("  " + ", ".join(f"{c['ticker']}({c['sic']})" for c in re_sic))
 
     print("\n=== STATE DISTRIBUTION (companies) ===")
     print(f"{'factor':<20}{'horizon':<8}" + "".join(f"{s[:9]:>10}" for s in STATES))
