@@ -93,3 +93,23 @@ def test_instant_facts_count_on_fiscal_year_ends():
     st = Q.factor_state(None, have, ASOF, "3674", True, "capital_efficiency")
     assert st["5y"][0] == "AVAILABLE"
     assert Q.annual_points(inst) == []                    # without FY ends: no guess
+
+
+def test_debt_hierarchy_completeness_downgrades_to_partial():
+    assert Q.debt_complete(lambda t: t == "LongTermDebt")
+    assert Q.debt_complete(lambda t: t in ("LongTermDebtNoncurrent", "DebtCurrent"))
+    assert not Q.debt_complete(lambda t: t == "LongTermDebtNoncurrent")   # current part missing
+    assert not Q.debt_complete(lambda t: False)
+    st = {"cur": ("AVAILABLE", [], 5), "3y": ("UNKNOWN", ["x"], 0)}
+    out = Q.apply_debt_rule(st, False)
+    assert out["cur"][0] == "PARTIAL" and "debt incomplete" in out["cur"][1][-1]
+    assert out["3y"][0] == "UNKNOWN"                                      # never upgraded
+    assert Q.apply_debt_rule(st, True)["cur"][0] == "AVAILABLE"
+
+
+def test_defined_accruals_does_not_need_receivables_inventory_payables():
+    spec = dict(Q.FACTORS["accruals_def"])
+    assert set(spec) == {"ni", "cfo", "assets"}
+    assert "capex" not in dict(Q.FACTORS["cfo_conversion_def"])
+    roles = dict(Q.FACTORS["capital_eff_ic_def"])
+    assert {"equity", "cash", "debt", "den"} == set(roles) and "assets" not in roles

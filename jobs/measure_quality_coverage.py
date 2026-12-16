@@ -46,10 +46,21 @@ FACTORS = {
     "sbc_burden": [("sbc", ["ShareBasedCompensation"]), ("den", REV), ("cfo", [OCF])],
     "capital_efficiency": [("den", REV), ("assets", ["Assets"]),
                            ("ppe", ["PropertyPlantAndEquipmentNet"])],
+    # --- measured exactly as DEFINED in the Step 3B proposal (sections 3.1, 3.5, 3.6, 3.8) ---
+    # accruals = (NI - CFO) / average total assets  (balance-sheet AR/INV/AP variant deferred)
+    "accruals_def": [("ni", ["NetIncomeLoss"]), ("cfo", [OCF]), ("assets", ["Assets"])],
+    # capital efficiency = revenue / average invested capital (debt + equity - excess cash)
+    "capital_eff_ic_def": [("den", REV), ("equity", ["StockholdersEquity"]),
+                           ("cash", [CASH]), ("debt", DEBT_ALTS)],
+    # CFO conversion computes without capex
+    "cfo_conversion_def": [("cfo", [OCF]), ("ni", ["NetIncomeLoss"])],
 }
+# factors whose debt input must follow the non-overlapping hierarchy; incomplete debt -> PARTIAL
+DEBT_HIERARCHY_FACTORS = {"roic", "capital_eff_ic_def"}
 RATIO_FACTORS = {"gross_margin": ("num", "den"), "operating_margin": ("num", "den"),
                  "sbc_burden": ("sbc", "den"), "capital_efficiency": ("den", "assets")}
-REV_DENOMINATED = {"gross_margin", "operating_margin", "sbc_burden", "capital_efficiency"}
+REV_DENOMINATED = {"gross_margin", "operating_margin", "sbc_burden", "capital_efficiency",
+                   "capital_eff_ic_def"}
 # Narrow on purpose (16 Dec 2026): SIC 6000-6499 and the REIT/shell codes are already excluded
 # from the universe by policy v1.4. Real-estate operators (65xx) and 6792/6794 (royalty land,
 # patent owners) are operating businesses; their factors are computed, or UNKNOWN when a tag is missing.
@@ -137,11 +148,28 @@ def na_override(factor, sic, rev_ever):
     financial = bool(sic) and (FINANCIAL_SIC_RANGE[0] <= sic <= FINANCIAL_SIC_RANGE[1]
                                or sic in INAPPLICABLE_SICS)
     if financial and factor in (
-            "gross_margin", "operating_margin", "capital_efficiency"):
+            "gross_margin", "operating_margin", "capital_efficiency", "capital_eff_ic_def"):
         return "financial/REIT/shell SIC: margin and capital-efficiency concepts inapplicable"
     if not rev_ever and factor in REV_DENOMINATED:
         return "no_revenue_in_history"
     return None
+
+
+def debt_complete(have_tag):
+    """Proposal 3.1 hierarchy: LongTermDebt alone, or non-current + current both present.
+    have_tag(tag) -> bool. Anything less is an incomplete (lower-bound) debt figure."""
+    return bool(have_tag("LongTermDebt")) or (
+        bool(have_tag("LongTermDebtNoncurrent")) and bool(have_tag("DebtCurrent")))
+
+
+def apply_debt_rule(states, complete):
+    """AVAILABLE -> PARTIAL when debt is incomplete (IC lower bound, ROIC upper bound)."""
+    out = {}
+    for h, (state, reasons, depth) in states.items():
+        if state == "AVAILABLE" and not complete:
+            state, reasons = "PARTIAL", list(reasons) + ["debt incomplete (lower bound)"]
+        out[h] = (state, reasons, depth)
+    return out
 
 
 def factor_state(spec_roles, have, asof, sic, rev_ever, factor):
@@ -285,6 +313,8 @@ def main():
                     got += obs.get((cik, t), [])
                 have[role] = sorted(got, key=lambda o: str(o["period_end"]))
             st = factor_state(spec, have, asof, sic, rev_ever, f)
+            if f in DEBT_HIERARCHY_FACTORS:
+                st = apply_debt_rule(st, debt_complete(lambda t: obs.get((cik, t))))
             for h in ("cur", "3y", "5y"):
                 state, reasons, depth = st[h]
                 summary[f][h][state] += 1
@@ -305,6 +335,12 @@ def main():
         for h in ("cur", "3y", "5y"):
             c = summary[f][h]
             print(f"{f:<20}{h:<8}" + "".join(f"{c[s]:>10}" for s in STATES))
+
+    print("\n=== DEPTH FOR INCREMENTAL FACTORS (aligned annual points inside 5 years) ===")
+    for f in ("roic", "capital_eff_ic_def"):
+        pts = [int(r[f"{f}_5y_pts"]) for r in csv_rows if r[f"{f}_5y"] != "NOT_APPLICABLE"]
+        print(f"{f:<22} >=5 points: {sum(p >= 5 for p in pts)} · >=4: {sum(p >= 4 for p in pts)} "
+              f"· >=3: {sum(p >= 3 for p in pts)} · of {len(pts)}")
 
     cutoff = str(date(asof.year - 5, asof.month, min(asof.day, 28)))
     per_tag = {}
