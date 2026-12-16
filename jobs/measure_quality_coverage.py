@@ -74,6 +74,16 @@ def usd_entries(facts, tag):
     return list(units.get("USD", []))
 
 
+def norm_obs(d):
+    """DB rows give datetime.date, SEC JSON gives str: normalise to ISO strings
+    (or None) so the two sources sort and compare together."""
+    out = dict(d)
+    for k in ("period_start", "period_end", "filed_at"):
+        v = out.get(k)
+        out[k] = str(v)[:10] if v else None
+    return out
+
+
 def fmt_sizes(nbytes):
     now = __import__("datetime").datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     return f"{nbytes} bytes = {nbytes/1e6:.1f} MB = {nbytes/1048576:.1f} MiB @ {now}"
@@ -207,7 +217,7 @@ def main():
     ciks = {r["cik"] for r in companies}
     for r in rows:
         if r["cik"] in ciks:
-            obs.setdefault((r["cik"], r["tag"]), []).append(dict(r))
+            obs.setdefault((r["cik"], r["tag"]), []).append(norm_obs(r))
     sec = SEC(S.sec_ua)
     errors = []
     for i, co in enumerate(companies, 1):
@@ -219,9 +229,9 @@ def main():
             for t in candidates:
                 entries = usd_entries(facts, t)
                 if entries:
-                    obs[(co["cik"], t)] = [dict(period_start=e.get("start"), period_end=e.get("end"),
-                                                accession=e.get("accn"), filed_at=e.get("filed"))
-                                           for e in entries]
+                    obs[(co["cik"], t)] = [norm_obs(dict(period_start=e.get("start"), period_end=e.get("end"),
+                                                accession=e.get("accn"), filed_at=e.get("filed")))
+                                           for e in entries if e.get("end")]
         except Exception as e:
             errors.append((co["ticker"], type(e).__name__))
         if i % 50 == 0:

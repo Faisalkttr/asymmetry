@@ -64,3 +64,12 @@ def test_usd_entries_reads_unit_from_dict_key():
         "shares": [{"end": "2025-12-31", "val": 2}]}}}}
     assert len(Q.usd_entries(facts, "Assets")) == 1
     assert Q.usd_entries(facts, "Nope") == []
+
+
+def test_db_dates_and_sec_strings_mix_without_error():
+    from datetime import date as D
+    db = dict(period_start=D(2025, 1, 1), period_end=D(2025, 12, 31), accession="A", filed_at=D(2026, 2, 1))
+    sec = dict(period_start="2024-01-01", period_end="2024-12-31", accession="B", filed_at="2025-02-01")
+    obs = [Q.norm_obs(db), Q.norm_obs(sec)]
+    assert Q.annual_points(obs) == ["2024-12-31", "2025-12-31"]
+    assert Q.ttm_derivable(obs) in (True, False, "annual_only")
