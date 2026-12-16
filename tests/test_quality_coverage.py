@@ -1,0 +1,58 @@
+"""Guard + state-rule tests for the quality coverage dry run. No DB, no SEC."""
+import sys, os
+from datetime import date
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jobs"))
+import measure_quality_coverage as Q
+from asymx.ingest.sec import TAGS
+
+ASOF = date(2026, 12, 17)
+
+
+def test_candidate_tags_not_ingested_before_review():
+    added = [t for t in Q.QUALITY_NEW_TAGS if t in TAGS]
+    assert not added, f"ingested before review; update QUALITY_NEW_TAGS consciously: {added}"
+
+
+def o(tag, start, end, acc="K1", filed="2026-02-20"):
+    return dict(tag=tag, period_start=start, period_end=end, accession=acc, filed_at=filed)
+
+
+def test_annual_classifier_and_ttm():
+    rows = [o("X", "2025-01-01", "2025-12-31"), o("X", "2026-01-01", "2026-09-30"),
+            o("X", "2025-01-01", "2025-09-30", acc="K0")]
+    assert Q.ttm_derivable(rows) is True
+    assert Q.ttm_derivable(rows[:1]) == "annual_only" or Q.ttm_derivable(rows[:1]) is False
+    assert Q.ttm_derivable(rows[:2]) is False          # prior YTD missing
+
+
+def test_depth_windows():
+    pts = ["2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"]
+    assert len(Q.points_in_window(pts, 3, ASOF)) == 3
+    assert len(Q.points_in_window(pts, 5, ASOF)) == 5
+
+
+def test_na_rules():
+    assert Q.na_override("gross_margin", "6010", True) is not None      # financial SIC
+    assert Q.na_override("gross_margin", "3674", False) == "no_revenue_in_history"
+    assert Q.na_override("sbc_burden", "3674", True) is None            # absent SBC is UNKNOWN
+    assert Q.na_override("cash_conversion", "2834", False) is None      # not revenue-denominated
+
+
+def test_missing_input_is_unknown_not_partial():
+    have = {"num": [], "den": [o("Revenues", "2025-01-01", "2025-12-31")]}
+    st = Q.factor_state(None, have, ASOF, "3674", True, "gross_margin")
+    assert st["cur"][0] == "UNKNOWN" and "missing num" in st["cur"][1]
+
+
+def test_ratio_legs_different_filings_is_partial():
+    num = [o("GrossProfit", "2026-01-01", "2026-09-30", acc="Q3", filed="2026-11-01")]
+    den = [o("Revenues", "2026-01-01", "2026-09-30", acc="QX", filed="2026-11-01")]
+    have = {"num": num, "den": den}
+    st = Q.factor_state(None, have, ASOF, "3674", True, "gross_margin")
+    assert st["cur"][0] == "PARTIAL" and any("same filing" in r for r in st["cur"][1])
+
+
+def test_storage_strings_carry_both_units_and_time():
+    s = Q.fmt_sizes(803_100_000)
+    assert "803.1 MB" in s and "765.9 MiB" in s and s.endswith("Z") is False and "@ " in s
