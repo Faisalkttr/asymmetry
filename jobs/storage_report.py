@@ -34,6 +34,26 @@ def main():
             print(f"{t['n']:<24}{t['heap']/MIB:>9.1f}{t['idx']/MIB:>10.1f}{t['toast']/MIB:>9.1f}"
                   f"{t['live']:>12,}{t['dead']:>10,}  dead {dead_pct:.1f}%")
 
+        print("\n== facts_raw reusable space inside the heap ==")
+        n_live = c.execute("SELECT COUNT(*) n FROM facts_raw").fetchone()["n"]
+        heap_b = c.execute("SELECT pg_relation_size('facts_raw') b").fetchone()["b"]
+        w = c.execute("""SELECT COALESCE(SUM(avg_width),0)::bigint w FROM pg_stats
+                         WHERE schemaname='public' AND tablename='facts_raw'""").fetchone()["w"]
+        per_row = w + 24 + 4          # avg column bytes + tuple header + line pointer
+        used = int(n_live * per_row / 0.9)   # 10% default fillfactor slack
+        print(f"ESTIMATE from pg_stats: {n_live:,} live rows x ~{per_row} B (+10% slack) = "
+              f"{used/MIB:,.1f} MiB needed vs heap {heap_b/MIB:,.1f} MiB "
+              f"-> reusable about {max(heap_b-used,0)/MIB:,.1f} MiB (estimate, not measured)")
+        try:
+            c.execute("SAVEPOINT pst")
+            r = c.execute("SELECT free_space, free_percent, dead_tuple_percent "
+                          "FROM pgstattuple('facts_raw')").fetchone()
+            print(f"MEASURED (pgstattuple): free {r['free_space']/MIB:,.1f} MiB "
+                  f"({r['free_percent']:.1f}%) · dead {r['dead_tuple_percent']:.1f}%")
+        except Exception as e:
+            c.execute("ROLLBACK TO SAVEPOINT pst")
+            print(f"pgstattuple not available ({type(e).__name__}); estimate only")
+
         print("\n== facts_raw indexes ==")
         idx = c.execute("""SELECT indexrelid::regclass::text n, pg_relation_size(indexrelid) b
                            FROM pg_stat_user_indexes WHERE relname='facts_raw' ORDER BY b DESC""").fetchall()

@@ -89,9 +89,20 @@ def fmt_sizes(nbytes):
     return f"{nbytes} bytes = {nbytes/1e6:.1f} MB = {nbytes/1048576:.1f} MiB @ {now}"
 
 
-def annual_points(obs):
-    return sorted({o["period_end"] for o in obs
-                   if o["period_start"] and is_annual(o["period_start"], o["period_end"])})
+def annual_points(obs, fy_ends=None):
+    """Annual data points of one role.
+
+    Flow facts (income / cash-flow) have a period_start and count when the span
+    is ~1 year. Balance-sheet facts are instants (no period_start): they count
+    when they fall on a fiscal-year end already established by the flow roles
+    (`fy_ends`), never on a quarter end.
+    """
+    pts = {o["period_end"] for o in obs
+           if o["period_start"] and is_annual(o["period_start"], o["period_end"])}
+    if fy_ends:
+        pts |= {o["period_end"] for o in obs
+                if not o["period_start"] and o["period_end"] in fy_ends}
+    return sorted(pts)
 
 
 def ttm_derivable(obs):
@@ -144,8 +155,11 @@ def factor_state(spec_roles, have, asof, sic, rev_ever, factor):
         fy_month = None
         if "den" in have and annual_points(have["den"]):
             fy_month = _d(annual_points(have["den"])[-1]).month
+        fy_ends = set()
+        for obs in have.values():
+            fy_ends |= set(annual_points(obs))
         for role, obs in have.items():
-            pts = annual_points(obs)
+            pts = annual_points(obs, fy_ends)
             if fy_month and pts and _d(pts[-1]).month != fy_month:
                 misalign.append(role)
             depths.append(len(pts))
@@ -181,7 +195,8 @@ def factor_state(spec_roles, have, asof, sic, rev_ever, factor):
                 out[horizon] = ("AVAILABLE", reasons, min_depth)
         else:
             years = 3 if horizon == "3y" else 5
-            w = [len(points_in_window(annual_points(obs), years, asof)) for obs in have.values()]
+            w = [len(points_in_window(annual_points(obs, fy_ends), years, asof))
+                 for obs in have.values()]
             mw = min(w) if w else 0
             need = years if horizon == "5y" else 3
             if misalign:
@@ -281,11 +296,22 @@ def main():
             c = summary[f][h]
             print(f"{f:<20}{h:<8}" + "".join(f"{c[s]:>10}" for s in STATES))
 
-    cand_rows = sum(len(v) for (c_, t), v in obs.items() if t in candidates)
-    add = int(cand_rows * bpr)
+    cutoff = str(date(asof.year - 5, asof.month, min(asof.day, 28)))
+    per_tag = {}
+    for (c_, t), v in obs.items():
+        if t in candidates:
+            tot, rec = per_tag.get(t, (0, 0))
+            per_tag[t] = (tot + len(v), rec + sum(1 for o in v if (o["period_end"] or "") >= cutoff))
+    cand_rows = sum(v[0] for v in per_tag.values())
+    rec_rows = sum(v[1] for v in per_tag.values())
     print("\n=== STORAGE IF CANDIDATES INGESTED ===")
-    print(f"candidate rows: {cand_rows:,} -> {fmt_sizes(add)}")
-    print(f"database would be: {fmt_sizes(db_b + add)} (limits 800 / 850 MB decimal)")
+    print(f"{'tag':<62}{'all history':>12}{'last 5y':>10}")
+    for t, (tot, rec) in sorted(per_tag.items()):
+        print(f"{t[:60]:<62}{tot:>12,}{rec:>10,}")
+    for label, n in (("all history", cand_rows), ("last 5 years (recommended scope)", rec_rows)):
+        add = int(n * bpr)
+        print(f"{label}: {n:,} rows -> {fmt_sizes(add)}")
+        print(f"  database would be: {fmt_sizes(db_b + add)} (limits 800 / 850 MB decimal)")
     print("No ingestion and no thresholds until this report is reviewed.")
     print(f"errors (not counted): {len(errors)}")
 

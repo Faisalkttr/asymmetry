@@ -73,3 +73,18 @@ def test_db_dates_and_sec_strings_mix_without_error():
     obs = [Q.norm_obs(db), Q.norm_obs(sec)]
     assert Q.annual_points(obs) == ["2024-12-31", "2025-12-31"]
     assert Q.ttm_derivable(obs) in (True, False, "annual_only")
+
+
+def test_instant_facts_count_on_fiscal_year_ends():
+    flow = [o("Revenues", f"{y}-01-01", f"{y}-12-31") for y in range(2021, 2026)]
+    inst = [dict(tag="Assets", period_start=None, period_end=f"{y}-12-31", accession="K",
+                 filed_at="2026-02-01") for y in range(2021, 2026)]
+    inst.append(dict(tag="Assets", period_start=None, period_end="2025-09-30", accession="Q",
+                     filed_at="2025-11-01"))
+    fy = set(Q.annual_points(flow))
+    pts = Q.annual_points(inst, fy)
+    assert len(pts) == 5 and "2025-09-30" not in pts      # quarter end is not annual
+    have = {"num": flow, "den": flow, "assets": inst}
+    st = Q.factor_state(None, have, ASOF, "3674", True, "capital_efficiency")
+    assert st["5y"][0] == "AVAILABLE"
+    assert Q.annual_points(inst) == []                    # without FY ends: no guess
