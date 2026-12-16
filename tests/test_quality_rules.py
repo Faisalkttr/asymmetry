@@ -1,0 +1,173 @@
+import sys, os, json
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from asymx.engines import quality_rules as Q
+from asymx.engines.survival_rules import FactSet
+
+ASOF = "2026-12-15"
+
+
+def dur(tag, v, s, e, filed, acc):
+    return dict(tag=tag, value=v, period_start=s, period_end=e, filed_at=filed,
+                accession=acc, dimension_key="", unit="USD")
+
+
+def inst(tag, v, e, filed="2026-02-20", acc="K"):
+    return dict(tag=tag, value=v, period_start=None, period_end=e, filed_at=filed,
+                accession=acc, dimension_key="", unit="USD")
+
+
+def ttm(tag, annual, ytd, prior):
+    return [dur(tag, annual, "2025-01-01", "2025-12-31", "2026-02-20", "K1"),
+            dur(tag, ytd, "2026-01-01", "2026-09-30", "2026-11-01", "Q3"),
+            dur(tag, prior, "2025-01-01", "2025-09-30", "2025-11-01", "Q3P")]
+
+
+def annual_hist(tag, vals, filed_acc="K"):
+    return [dur(tag, v, f"{y}-01-01", f"{y}-12-31", f"{y+1}-02-20", f"{filed_acc}{y}")
+            for y, v in zip(range(2022, 2022 + len(vals)), vals)]
+
+
+def base(ni=100, cfo=130, rev=1000, capex=30, sbc=50, ebit=200):
+    # TTM = annual + ytd - prior; use 4*x style numbers so TTM == annual + 0
+    rows = []
+    for tag, v in ((Q.NI, ni), (Q.OCF, cfo), (Q.REV_TAGS[0], rev), (Q.CAPEX, capex),
+                   (Q.SBC, sbc), (Q.EBIT, ebit)):
+        rows += ttm(tag, v, v * 0.75, v * 0.75)
+    rows += [inst(Q.ASSETS, 1000, "2025-12-31"), inst(Q.ASSETS, 800, "2024-12-31", "2025-02-20", "K0")]
+    rows += annual_hist(Q.NI, [60, 80, 90]) + annual_hist(Q.REV_TAGS[0], [1000] * 3)   # 2022-2024 only; 2025 comes from the TTM rows
+    return rows
+
+
+def fs(rows):
+    return FactSet(rows, ASOF)
+
+
+# ---- missing is never zero ----
+def test_empty_company_everything_unknown():
+    out = Q.evaluate_tier1(fs([]))
+    for k in ("accruals", "cfo_conversion", "fcf_conversion", "operating_margin_current",
+              "operating_margin_trend", "sbc_revenue", "sbc_cfo"):
+        assert out[k]["state"] == "UNKNOWN" and out[k]["value"] is None, k
+    json.dumps(out)
+
+
+# ---- accruals ----
+def test_accruals_value_and_flags():
+    a = Q.accruals(fs(base(ni=100, cfo=-50)))          # NI far above CFO
+    assert a.state in ("AVAILABLE", "PARTIAL") and a.value > 0.10
+    assert "HIGH_POSITIVE_ACCRUALS" in a.flags
+    b = Q.accruals(fs(base(ni=100, cfo=400)))
+    assert b.value < -0.10 and "LARGE_NEGATIVE_ACCRUALS_REVIEW" in b.flags
+    assert "HIGH_POSITIVE_ACCRUALS" not in b.flags
+
+
+def test_accruals_single_asset_point_is_partial_not_guessed():
+    rows = [r for r in base() if not (r["tag"] == Q.ASSETS and r["period_end"] == "2024-12-31")]
+    a = Q.accruals(fs(rows))
+    assert a.state == "PARTIAL" and "ENDING_ASSETS_ONLY" in a.flags
+
+
+def test_accruals_without_assets_unknown():
+    a = Q.accruals(fs([r for r in base() if r["tag"] != Q.ASSETS]))
+    assert a.state == "UNKNOWN"
+
+
+# ---- cash conversion ----
+def test_conversion_bands_and_separate_results():
+    cc = Q.cash_conversion(fs(base(ni=100, cfo=130, capex=30)))
+    assert abs(cc["cfo"].value - 1.3) < 1e-9 and cc["cfo"].band == "STRONG"
+    assert abs(cc["fcf"].value - 1.0) < 1e-9 and cc["fcf"].band == "ADEQUATE"
+
+
+def test_loss_maker_with_positive_cfo_never_gets_a_ratio():
+    cc = Q.cash_conversion(fs(base(ni=-40, cfo=120)))
+    assert cc["cfo"].state == "PARTIAL" and cc["cfo"].value is None
+    assert "RATIO_SUPPRESSED_EARNINGS_NEGATIVE_OR_NEAR_ZERO" in cc["cfo"].flags
+    assert cc["cfo"].evidence["cfo_value"] > 0
+
+
+def test_near_zero_earnings_suppressed():
+    cc = Q.cash_conversion(fs(base(ni=5, cfo=200, rev=1000)))   # |NI| < 1% of revenue
+    assert cc["cfo"].value is None and cc["cfo"].state == "PARTIAL"
+
+
+def test_capex_absent_fcf_unknown_cfo_still_computes():
+    cc = Q.cash_conversion(fs([r for r in base() if r["tag"] != Q.CAPEX]))
+    assert cc["fcf"].state == "UNKNOWN" and cc["cfo"].value is not None
+
+
+def test_confirmed_reit_routed_out(monkeypatch):
+    monkeypatch.setattr(Q, "SPECIALIST_REIT_PENDING", frozenset({"XYZ"}))
+    cc = Q.cash_conversion(fs(base()), ticker="XYZ")
+    assert cc["cfo"].state == "UNKNOWN" and "SPECIALIST_REIT_PENDING" in cc["cfo"].reasons
+    assert Q.cash_conversion(fs(base()), ticker="INVH")["cfo"].value is not None   # candidate, unconfirmed
+
+
+# ---- operating margin ----
+def margin_rows(margins, concept_change_at=None):
+    rows = []
+    for i, m in enumerate(margins):
+        y = 2022 + i
+        tag = Q.REV_TAGS[0] if concept_change_at is None or y < concept_change_at else Q.REV_TAGS[1]
+        rows.append(dur(tag, 1000, f"{y}-01-01", f"{y}-12-31", f"{y+1}-02-20", f"K{y}"))
+        rows.append(dur(Q.EBIT, 1000 * m, f"{y}-01-01", f"{y}-12-31", f"{y+1}-02-20", f"K{y}"))
+    return rows
+
+
+def test_margin_trend_directions():
+    cur = ttm(Q.EBIT, 200, 150, 150) + ttm(Q.REV_TAGS[0], 1000, 750, 750)
+    up = Q.operating_margin(fs(margin_rows([0.10, 0.12, 0.15, 0.18]) + cur))["trend"]
+    assert up.band == "IMPROVING" and up.state == "AVAILABLE"
+    flat = Q.operating_margin(fs(margin_rows([0.15, 0.16, 0.15, 0.16]) + cur))["trend"]
+    assert flat.band == "STABLE"
+    down = Q.operating_margin(fs(margin_rows([0.20, 0.18, 0.15, 0.12]) + cur))["trend"]
+    assert down.band == "DETERIORATING"
+
+
+def test_margin_revenue_concept_change_is_partial():
+    cur = ttm(Q.EBIT, 200, 150, 150) + ttm(Q.REV_TAGS[0], 1000, 750, 750)
+    t = Q.operating_margin(fs(margin_rows([0.10, 0.12, 0.15, 0.18], concept_change_at=2024) + cur))["trend"]
+    assert t.state == "PARTIAL" and "REVENUE_CONCEPT_CHANGED" in t.flags
+
+
+def test_margin_two_points_is_unknown_trend():
+    cur = ttm(Q.EBIT, 200, 150, 150) + ttm(Q.REV_TAGS[0], 1000, 750, 750)
+    t = Q.operating_margin(fs(margin_rows([0.10, 0.12]) + cur))["trend"]
+    assert t.state == "UNKNOWN"
+
+
+def test_margin_legs_from_different_filings_partial():
+    rows = ttm(Q.EBIT, 200, 150, 150)
+    rows += [dur(Q.REV_TAGS[0], 1000, "2025-01-01", "2025-12-31", "2026-02-20", "K1"),
+             dur(Q.REV_TAGS[0], 750, "2026-01-01", "2026-09-30", "2026-11-01", "OTHER"),
+             dur(Q.REV_TAGS[0], 750, "2025-01-01", "2025-09-30", "2025-11-01", "Q3P")]
+    cur = Q.operating_margin(fs(rows))["current"]
+    assert cur.state == "PARTIAL" and any("same filing" in r for r in cur.reasons)
+
+
+# ---- SBC ----
+def test_sbc_bands_and_cfo_suppression():
+    s = Q.sbc_burden(fs(base(sbc=250, rev=1000, cfo=100)))           # 25% of revenue, 250% of CFO
+    assert s["revenue"].band == "HIGH" and s["cfo"].band == "HIGH"
+    s2 = Q.sbc_burden(fs(base(sbc=50, rev=1000, cfo=-20)))
+    assert s2["revenue"].value == 0.05 and s2["revenue"].band == "NONE"
+    assert s2["cfo"].value is None and s2["cfo"].state == "PARTIAL"
+    assert "RATIO_SUPPRESSED_CFO_NOT_POSITIVE_OR_NEAR_ZERO" in s2["cfo"].flags
+
+
+def test_sbc_absent_is_unknown_never_zero():
+    s = Q.sbc_burden(fs([r for r in base() if r["tag"] != Q.SBC]))
+    assert s["revenue"].state == "UNKNOWN" and s["revenue"].value is None
+
+
+def test_stale_current_figures_are_not_current():
+    old = [dict(r, filed_at="2025-03-01") for r in ttm(Q.NI, 100, 0, 0)][:1]
+    a = Q.accruals(fs(old))
+    assert a.state == "UNKNOWN"
+
+
+def test_point_in_time_later_filing_invisible():
+    rows = base()
+    late = [dict(r, filed_at="2027-01-01") for r in base(sbc=999)]
+    out = Q.sbc_burden(FactSet(rows + late, ASOF))
+    assert out["revenue"].value == 0.05
