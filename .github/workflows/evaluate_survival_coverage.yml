@@ -1,0 +1,19 @@
+name: evaluate_survival_coverage
+on: [workflow_dispatch]
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/evaluate_survival_coverage.py | tee factor_coverage_report.txt
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factor_coverage
+          path: factor_coverage_report.txt
+          retention-days: 30
