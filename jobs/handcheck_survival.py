@@ -1,14 +1,15 @@
 """Three-company correctness hand-check. READ-ONLY. Writes nothing, no score.
 
-Independently re-reads point-in-time facts and re-computes TTM arithmetic so a
-human can verify inputs, periods, accessions and formulas against the filings.
-Optionally compares against the engine to surface implementation divergence.
+Independently re-reads point-in-time facts, re-computes TTM arithmetic, and
+runs the survival_rules engine against the same facts to surface any
+divergence between the raw data and the engine's verdicts.
 """
-import os, sys
-from datetime import date, timedelta
+import os, sys, json
+from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
+from asymx.engines import survival_rules as R
 
 TICKERS = ["FSLR", "BHC", "GRAL"]          # LOCKED before any verdict
 ASOF = date.today().isoformat()
@@ -35,7 +36,7 @@ def edgar(cik, accn):
 
 
 def pit_rows(cik, asof):
-    """Latest filing per (tag, period) visible at asof. Amendment wins only after filing."""
+    """Latest filing per (tag, period) visible at asof."""
     with store.conn(S.neon_dsn) as c:
         return c.execute("""
             SELECT DISTINCT ON (tag, COALESCE(period_start, DATE '0001-01-01'), period_end)
@@ -51,7 +52,7 @@ def dur(r):
 
 
 def ttm(rows, tag):
-    """annual + current YTD - prior-year YTD. Prints components. UNKNOWN if prior missing."""
+    """annual + current YTD - prior-year YTD."""
     rs = sorted([r for r in rows if r["tag"] == tag], key=lambda r: r["period_end"])
     if not rs:
         return None, f"{tag}: ABSENT -> UNKNOWN"
@@ -65,7 +66,7 @@ def ttm(rows, tag):
               and r["period_end"] < latest["period_end"]]
     if not prior or not annual:
         return None, (f"{tag}: YTD {latest['value']:,.0f} d={d} but prior-YTD or annual "
-                      f"missing -> UNKNOWN (never treat YTD as annual)")
+                      f"missing -> UNKNOWN")
     a, p = annual[-1], prior[-1]
     val = a["value"] + latest["value"] - p["value"]
     return val, (f"{tag}: TTM = annual {a['value']:,.0f} ({a['period_end']}) "
@@ -77,8 +78,7 @@ def main():
     print(f"HAND-CHECK  asof={ASOF}  policy=survival-v1.0  READ-ONLY  no score\n")
     for t in TICKERS:
         with store.conn(S.neon_dsn) as c:
-            co = c.execute("SELECT cik, name FROM companies WHERE ticker=%s",
-                           (t,)).fetchone()
+            co = c.execute("SELECT cik, name FROM companies WHERE ticker=%s", (t,)).fetchone()
         if not co:
             print(f"{t}: not found"); continue
         cik = co["cik"]
@@ -109,9 +109,12 @@ def main():
 
         ocf, _ = ttm(rows, "NetCashProvidedByUsedInOperatingActivities")
         capex, _ = ttm(rows, "PaymentsToAcquirePropertyPlantAndEquipment")
-        cash = next((float(r["value"]) for r in rows
-                     if r["tag"] == "CashAndCashEquivalentsAtCarryingValue"), None)
-        print("\n-- RUNWAY ARITHMETIC (verify by hand) --")
+        
+        # FIX: Use max() by period_end to get the LATEST cash, not the first historical one
+        cash_rows = [r for r in rows if r["tag"] == "CashAndCashEquivalentsAtCarryingValue"]
+        cash = float(max(cash_rows, key=lambda x: x["period_end"])["value"]) if cash_rows else None
+
+        print("\n-- INDEPENDENT RUNWAY ARITHMETIC (verify by hand) --")
         if cash is None:
             print("  cash ABSENT -> UNKNOWN")
         elif ocf is None:
@@ -126,6 +129,40 @@ def main():
             print("  capex ABSENT -> FCF runway UNKNOWN (or 'at most' operating runway)")
         print("\n  NET DEBT: DESCRIPTIVE ONLY under survival-v1.0 — no trigger.\n")
 
+        # --- NEW: ENGINE VERDICTS ---
+        print("-- ENGINE VERDICTS (survival-v1.0) --")
+        fset = R.FactSet(rows, ASOF)
+        
+        liq_val, liq_flags, _ = fset.liquidity()
+        print(f"  Liquidity: {float(liq_val):,.0f} USD" if liq_val else "  Liquidity: UNKNOWN")
+        if liq_flags: print(f"    flags: {liq_flags}")
+        
+        rw = R.cash_runway(fset)
+        print(f"  Runway (Op):  status={rw['operating'].status:<9} value={rw['operating'].value}  band={rw['operating'].band}")
+        print(f"  Runway (FCF): status={rw['fcf'].status:<9} value={rw['fcf'].value}  band={rw['fcf'].band}")
+        
+        nd = R.net_debt(fset)
+        print(f"  Net Debt:     status={nd.status:<9} value={nd.value}")
+        if nd.evidence.get("flags"): print(f"    flags: {nd.evidence['flags']}")
+        
+        d12 = R.current_debt_12m(fset)
+        print(f"  Debt 12m:     status={d12.status:<9} value={d12.value}")
+        
+        d24 = R.maturity_24m(fset)
+        print(f"  Debt 24m:     status={d24.status:<9} value={d24.value}")
+        
+        ic = R.interest_coverage(fset)
+        print(f"  Interest Cov: status={ic.status:<9} value={ic.value}  band={ic.band}")
+        
+        dil = R.dilution_assessment(fset)
+        print(f"  Dilution:     status={dil.status:<9} value={dil.value}  band={dil.band}")
+        
+        pf = R.post_filing_issuance(fset)
+        print(f"  Post-filing:  status={pf.status:<9} value={pf.value}  band={pf.band}")
+        
+        fd = R.financing_dependency(fset)
+        print(f"  Financing:    status={fd.status:<9} value={fd.value}  band={fd.band}")
+        print("\n")
 
 if __name__ == "__main__":
     main()
