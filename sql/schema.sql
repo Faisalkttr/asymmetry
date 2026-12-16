@@ -139,3 +139,28 @@ CREATE TABLE IF NOT EXISTS llm_budget(
 
 -- Added by hand in production (used by jobs/quarantine_duration_defects.py); recorded here so fresh DBs match.
 ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantined BOOLEAN DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS survival_risk_results (
+    id SERIAL PRIMARY KEY,
+    cik VARCHAR(10) NOT NULL,
+    evaluation_date DATE NOT NULL,
+    formula_version VARCHAR(20) NOT NULL,
+    input_hash VARCHAR(64) NOT NULL,  -- Hash of all raw facts used, for idempotency
+    
+    -- The Core Scores
+    verified_risk_floor NUMERIC(5,2) NOT NULL,  -- 0-100 based only on CLEARED/TRIGGERED
+    uncertainty_upper_bound NUMERIC(5,2) NOT NULL, -- Floor + penalty for UNKNOWNs
+    verification_coverage NUMERIC(4,2) NOT NULL,   -- % of factors with hard evidence
+    
+    -- The Axes (JSONB for flexibility)
+    liquidity_axis JSONB NOT NULL,
+    leverage_axis JSONB NOT NULL,
+    dilution_axis JSONB NOT NULL,
+    
+    -- Metadata
+    classification VARCHAR(20) NOT NULL,  -- e.g., 'PROVISIONAL', 'VERIFIED_HIGH_RISK'
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(cik, evaluation_date, formula_version)
+);
+CREATE INDEX idx_survival_cik ON survival_risk_results(cik);
+CREATE INDEX idx_survival_eval_date ON survival_risk_results(evaluation_date);
