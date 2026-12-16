@@ -1,607 +1,613 @@
-"""Survival Risk Engine — point-in-time rules (Phase 2 Step 3A). DIAGNOSTIC ONLY.
+"""Survival Risk Engine — policy survival-v1.0 (frozen 2026-12-16).
 
-Principles (client mandate):
-  * Missing is UNKNOWN. A tag that is absent is never zero. CLEARED needs POSITIVE
-    evidence: a reported value that clears the test, or an explicit reported zero.
-  * Every result carries the evaluation date, formula version, input values,
-    accession, filing date, period end and the reasons inputs were missing.
-  * Point-in-time: only facts with filed_at <= asof, undimensioned. Where a period was
-    restated, the latest filing on or before asof wins; later filings are invisible.
-  * Cash-flow / income items are trailing-twelve-month (annual + current YTD - prior YTD).
+Answers one question per factor: is there evidence of risk (TRIGGERED),
+evidence of safety (CLEARED), or insufficient data (UNKNOWN)?
+A missing input is never zero. A result clears only on positive evidence.
+Everything is read as of an evaluation date; later filings are invisible.
 
-THRESHOLDS ARE PROVISIONAL. They are not client-approved policy; they are named,
-versioned constants so they can be reviewed and frozen BEFORE any results are viewed.
-
-Input rows (dicts, e.g. from facts_raw): tag, value, period_start, period_end,
-filed_at, accession, dimension_key, unit.
+Client decisions embedded (16 Dec):
+  * 1.5x share discontinuity: OFF for within-filing multi-year comparisons
+    (flag EXTREME_DILUTION_REVIEW instead), ON for 1-year and post-filing.
+  * Current 1-year dilution uses quarterly YoY basic weighted-average shares,
+    labelled weighted_average_basic_quarterly_yoy; annual and period-end
+    reported alongside, never silently substituted.
+  * Net debt is DESCRIPTIVE ONLY: it never triggers. Complete -> CLEARED
+    (measurement complete); incomplete -> UNKNOWN with a lower bound.
+  * $1M liquidity floor gates ratio DISPLAY only; a dollar shortfall above
+    liquidity triggers regardless.
+Severity is a band field (NONE/WATCH/HIGH/SEVERE/VERIFY), never a 4th status.
+A warning never escalates to TRIGGERED on its own.
 """
+from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-
-from asymx.quarterly import _cls
+from decimal import Decimal
 
 FORMULA_VERSION = "survival-v1.0"
-STALE_DAYS = 150               # balance-sheet / TTM data older than this is stale
-SCHEDULE_MAX_AGE_DAYS = 200    # debt schedule (10-K) usable through the next two 10-Qs
-THRESHOLDS = dict(
-    maturity_cover_min=1.0,    # liquidity / debt due must be >= this to clear
-    coverage_trigger=1.5,      # EBIT / interest below this -> TRIGGERED
-    coverage_watch=3.0,        # below this (but >= trigger) -> CLEARED with band WATCH
-    runway_min_months=12,      # runway below this -> TRIGGERED
-    net_debt_over_liquidity=1.0,   # net debt above liquidity x this -> TRIGGERED
-    dilution_1y=0.10,          # 1-year basic-share growth above this -> band WATCH (never a trigger)
-    dilution_annual_watch=0.05,    # annualized multi-year: above -> CLEARED + WATCH
-    dilution_annual_trigger=0.10,  # above -> TRIGGERED, band HIGH
-    dilution_annual_severe=0.20,   # above -> TRIGGERED, band SEVERE
-    share_current_days=150,    # current (1-year) share data: <= current, then stale-warning ...
-    share_stale_days=200,      # ... beyond this -> UNKNOWN (multi-year history may be older)
-    share_history_max_days=460,
-    post_filing_issuance=0.10, # cover-page count vs balance-sheet count -> band WATCH
-    split_like_ratio=1.5,      # share-count ratio beyond this (either way) -> UNKNOWN + VERIFY
-    min_liquidity_usd=1_000_000,   # ratio-validity floor only, NOT a safe-liquidity level
-    financing_dependency=1.0,  # (trailing FCF shortfall + debt due 12m) / liquidity above this
-)
-# Policy: when the main debt line is reported but a minor component tag (short-term
-# borrowings, finance leases) is absent, is the component "unreported" (blocks CLEARED)?
-STRICT_MINOR_DEBT_COMPONENTS = True
+STATUSES = ("TRIGGERED", "CLEARED", "UNKNOWN")
+BANDS = ("NONE", "WATCH", "HIGH", "SEVERE", "VERIFY")
 
-SCHED = "LongTermDebtMaturitiesRepaymentsOfPrincipal"
-Y1, Y2 = SCHED + "InNextTwelveMonths", SCHED + "InYearTwo"
-DEBT_TAGS = ("LongTermDebt", "LongTermDebtNoncurrent", "LongTermDebtCurrent", "DebtCurrent",
-             "ShortTermBorrowings", "FinanceLeaseLiabilityCurrent",
-             "FinanceLeaseLiabilityNoncurrent", "ConvertibleDebt", "ConvertibleNotesPayable")
+# ---- tags ---------------------------------------------------------------
+CASH = "CashAndCashEquivalentsAtCarryingValue"
+STI = "ShortTermInvestments"
+MSC = "MarketableSecuritiesCurrent"
+DEBT_CURRENT = "DebtCurrent"
+LTD_CURRENT = "LongTermDebtCurrent"
+ST_BORROW = "ShortTermBorrowings"
+LTD = "LongTermDebt"
+LTD_NONCURRENT = "LongTermDebtNoncurrent"
+FL_CURRENT = "FinanceLeaseLiabilityCurrent"
+FL_NONCURRENT = "FinanceLeaseLiabilityNoncurrent"
+Y1 = "LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths"
+Y2 = "LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo"
+CONV = "ConvertibleDebt"
+CONV_NOTES = "ConvertibleNotesPayable"
+OCF = "NetCashProvidedByUsedInOperatingActivities"
+CAPEX = "PaymentsToAcquirePropertyPlantAndEquipment"
+EBIT = "OperatingIncomeLoss"
+INT = "InterestExpense"
+INT_DEBT = "InterestExpenseDebt"
+BASIC = "WeightedAverageNumberOfSharesOutstandingBasic"
+BS_SHARES = "CommonStockSharesOutstanding"
+COVER_SHARES = "EntityCommonStockSharesOutstanding"
+
+# ---- frozen thresholds (survival-v1.0) ----------------------------------
+RUNWAY_TRIGGER_MONTHS = 12
+INTEREST_TRIGGER = 1.5
+INTEREST_WATCH_UPPER = 3.0
+CASH_STALE_DAYS = 200
+CASHFLOW_STALE_DAYS = 150
+SCHEDULE_STALE_DAYS = 200
+SHARE_CURRENT_DAYS = 150
+SHARE_STALE_WARN_DAYS = 200
+SHARE_HISTORY_DAYS = 460
+DILUTION_1Y_WATCH = 0.10
+DILUTION_ANNUAL_WATCH = 0.05
+DILUTION_ANNUAL_TRIGGER = 0.10
+DILUTION_ANNUAL_SEVERE = 0.20
+SHARE_DISCONTINUITY = 1.5
+POST_FILING_WATCH = 0.10
+RATIO_FLOOR_USD = 1_000_000
+FUTURE_DATE_TOLERANCE_DAYS = 45
+QUARTER = (75, 120)
+ANNUAL = (350, 380)
+YTD = (75, 295)
 
 
-def _d(x):
-    if x is None or isinstance(x, date):
-        return x
-    return date.fromisoformat(str(x)[:10])
+def _d(s):
+    y, m, dd = map(int, str(s or "")[:10].split("-"))
+    return date(y, m, dd)
+
+
+def _dec(v):
+    return v if isinstance(v, Decimal) else Decimal(str(v))
+
+
+def _num(v):
+    if v is None:
+        return None
+    f = float(v)
+    return None if f != f or f in (float("inf"), float("-inf")) else f
 
 
 @dataclass
-class RiskState:
-    status: str                       # TRIGGERED | CLEARED | UNKNOWN
-    value: float | None
+class State:
+    status: str
+    value: float | None = None
+    band: str = "NONE"
     evidence: dict = field(default_factory=dict)
     missing_inputs: list = field(default_factory=list)
-    band: str = "NONE"                # NONE | WATCH | HIGH | SEVERE | VERIFY (never a status)
 
     def to_dict(self):
-        return dict(status=self.status, value=self.value, band=self.band,
-                    evidence=self.evidence, missing_inputs=self.missing_inputs)
+        ev = dict(self.evidence)
+        for k, v in list(ev.items()):
+            if isinstance(v, Decimal):
+                ev[k] = _num(v)
+        return dict(status=self.status, value=_num(self.value), band=self.band,
+                    evidence=ev, missing_inputs=list(self.missing_inputs))
 
 
 @dataclass
-class Fact:
+class Obs:
     tag: str
-    value: float
-    period_start: date | None
-    period_end: date
-    filed_at: date
-    accession: str | None
+    unit: str
+    value: Decimal
+    period_start: str | None
+    period_end: str
+    accession: str
+    filed_at: str
 
-    def ref(self):
-        return dict(tag=self.tag, value=self.value, period_end=self.period_end.isoformat(),
-                    filed_at=self.filed_at.isoformat(), accession=self.accession)
+    def days(self):
+        return None if not self.period_start else (_d(self.period_end) - _d(self.period_start)).days + 1
 
 
 class FactSet:
-    """Point-in-time view of one company's facts as of `asof`."""
+    """Point-in-time view of raw facts. Latest filing wins per economic period.
+    Ignores dimensioned facts, non-matching units, unfiled rows, rows filed
+    after asof, and rows whose period end is implausibly far after filing."""
 
     def __init__(self, rows, asof):
-        self.asof = _d(asof)
-        self.rows = []
-        for r in rows:
-            if r.get("dimension_key") or (r.get("unit") or "USD") not in ("USD", "shares"):
-                continue
-            fa = _d(r.get("filed_at"))
-            if fa is None or fa > self.asof or r.get("value") is None or not r.get("period_end"):
-                continue
-            pe = _d(r["period_end"])
-            # A measurement cannot be dated after the filing that reports it (small tolerance for
-            # cover-page dates) nor after the as-of date: such facts are filer typos (e.g. a
-            # cover-page share count dated 2034) and would otherwise look "latest" forever.
-            if pe > self.asof or pe > fa + timedelta(days=7):
-                continue
-            self.rows.append(Fact(r["tag"], float(r["value"]), _d(r.get("period_start")),
-                                  _d(r["period_end"]), fa, r.get("accession")))
-
-    def _versions(self, tag):
-        """Latest filing wins per (start, end): restatements/amendments replace originals."""
+        self.asof = str(asof)
         best = {}
-        for f in self.rows:
-            if f.tag != tag:
+        for r in rows:
+            if not r.get("filed_at") or str(r["filed_at"]) > self.asof:
                 continue
-            k = (f.period_start, f.period_end)
+            if r.get("dimension_key"):
+                continue
+            if r.get("period_end") and _d(r["period_end"]) > _d(r["filed_at"]) + timedelta(FUTURE_DATE_TOLERANCE_DAYS):
+                continue
+            o = Obs(r["tag"], r.get("unit") or "USD", _dec(r["value"]),
+                    r.get("period_start"), r["period_end"], r.get("accession"), r["filed_at"])
+            k = (o.tag, o.unit, str(o.period_start), o.period_end)
             cur = best.get(k)
-            if cur is None or (f.filed_at, f.accession or "") > (cur.filed_at, cur.accession or ""):
-                best[k] = f
-        return list(best.values())
+            if cur is None or (o.filed_at, o.accession) > (cur.filed_at, cur.accession):
+                best[k] = o
+        self._obs = list(best.values())
 
-    def instant(self, tag, max_age=STALE_DAYS):
-        """Latest balance-sheet fact. Returns (fact|None, reason|None)."""
-        c = [f for f in self._versions(tag) if f.period_start is None]
-        if not c:
-            return None, "absent"
-        f = max(c, key=lambda f: (f.period_end, f.filed_at, f.accession or ""))
-        if (self.asof - f.period_end).days > max_age:
-            return None, "stale"
-        return f, None
+    def _cand(self, tag, unit=None):
+        out = [o for o in self._obs if o.tag == tag and (unit is None or o.unit == unit)]
+        return sorted(out, key=lambda o: o.period_end)
 
-    def ttm(self, tag):
-        """Trailing twelve months = annual + current YTD - prior-year YTD.
-        Returns (Fact|None, reason|None, parts)."""
-        dur = []
-        for f in self._versions(tag):
-            if f.period_start is None:
-                continue
-            cls = _cls((f.period_end - f.period_start).days + 1)
-            if cls:
-                dur.append((cls, f))
-        annuals = sorted((f for c, f in dur if c == "annual"), key=lambda f: f.period_end, reverse=True)
-        if not annuals:
-            return None, "absent", []
-        a = annuals[0]
-        ytds = [f for c, f in dur if c in ("quarter", "half", "ninemo")
-                and abs((f.period_start - (a.period_end + timedelta(days=1))).days) <= 3
-                and f.period_end > a.period_end]
-        if not ytds:
-            if (self.asof - a.period_end).days > STALE_DAYS:
-                return None, "stale", [a.ref()]
-            return Fact(tag, a.value, a.period_start, a.period_end, a.filed_at, a.accession), None, [a.ref()]
-        cur = max(ytds, key=lambda f: f.period_end)
-        if (self.asof - cur.period_end).days > STALE_DAYS:
-            return None, "stale", [a.ref(), cur.ref()]
-        ccls = _cls((cur.period_end - cur.period_start).days + 1)
-        prior = [f for c, f in dur if c == ccls
-                 and abs((f.period_start - a.period_start).days) <= 7
-                 and abs((cur.period_end - f.period_end).days - 365) <= 7]
+    def instant(self, tag, unit="USD"):
+        obs = [o for o in self._cand(tag, unit) if not o.period_start]
+        if not obs:
+            return None, None
+        o = obs[-1]
+        return o, dict(accession=o.accession, filed_at=o.filed_at, period_end=o.period_end)
+
+    def ttm(self, tag, unit="USD"):
+        """annual + current YTD - prior YTD. Returns (Obs-like, why, parts)."""
+        obs = [o for o in self._cand(tag, unit) if o.period_start]
+        annual = [o for o in obs if o.days() and ANNUAL[0] <= o.days() <= ANNUAL[1]]
+        if not annual:
+            return None, "no_annual", []
+        a = annual[-1]
+        ytd = [o for o in obs if o.days() and YTD[0] <= o.days() <= YTD[1]
+               and o.period_end > a.period_end and o.period_start > a.period_start]
+        if not ytd:
+            return a, None, [a]
+        y = ytd[-1]
+        prior = [o for o in obs if o.period_start == a.period_start
+                 and o.days() == y.days() and o.period_end < a.period_end]
         if not prior:
-            return None, "prior_ytd_missing", [a.ref(), cur.ref()]
-        p = max(prior, key=lambda f: f.filed_at)
-        v = a.value + cur.value - p.value
-        acc = "+".join(x.accession or "?" for x in (a, cur, p))
-        return (Fact(tag, v, p.period_end + timedelta(days=1), cur.period_end,
-                     max(a.filed_at, cur.filed_at, p.filed_at), acc), None,
-                [a.ref(), cur.ref(), p.ref()])
+            return None, "prior_ytd_missing", [a, y]
+        p = prior[-1]
+        val = a.value + y.value - p.value
+        return Obs(tag, unit, val, y.period_start, y.period_end, y.accession, y.filed_at), None, [a, y, p]
 
+    def age(self, o):
+        return (_d(self.asof) - _d(o.period_end)).days
 
-def _ev(fs, **kw):
-    return dict(asof=fs.asof.isoformat(), formula_version=FORMULA_VERSION, **kw)
+    def liquidity(self):
+        cash, csrc = self.instant(CASH)
+        if cash is None or self.age(cash) > CASH_STALE_DAYS:
+            return None, (["unrestricted cash stale or absent"] if cash else ["unrestricted cash absent"]), {}
+        flags, sources = [], {"cash": csrc}
+        total = cash.value
+        for tag, key in ((STI, "short_term_investments"), (MSC, "marketable_securities_current")):
+            o, src = self.instant(tag)
+            if o is not None and src and self.age(o) <= CASH_STALE_DAYS:
+                total += o.value
+                sources[key] = src
+            else:
+                flags.append("LIQUIDITY_MAY_BE_UNDERSTATED")
+        return total, flags, sources
 
-
-def liquidity(fs):
-    """(RiskState-like dict) cash + short-term investments + marketable securities.
-    Cash is required; the other two are added only when reported. Restricted cash is
-    flagged, not subtracted (the cash tag normally excludes it)."""
-    cash, why = fs.instant("CashAndCashEquivalentsAtCarryingValue")
-    if cash is None:
-        return None, dict(missing=[f"CashAndCashEquivalentsAtCarryingValue ({why})"])
-    total, parts, flags, missing = cash.value, [cash.ref()], [], []
-    for tag in ("ShortTermInvestments", "MarketableSecuritiesCurrent"):
-        f, w = fs.instant(tag)
-        if f is None:
-            missing.append(f"{tag} ({w})")
+    def total_debt(self):
+        """Non-overlapping hierarchy. Returns (total, complete, missing)."""
+        got = {}
+        for tag in (LTD, LTD_NONCURRENT, DEBT_CURRENT, LTD_CURRENT, ST_BORROW, FL_CURRENT, FL_NONCURRENT):
+            o, src = self.instant(tag)
+            if o is not None and src and self.age(o) <= CASH_STALE_DAYS:
+                got[tag] = o.value
+        missing = [t for t in (ST_BORROW, FL_CURRENT, FL_NONCURRENT) if t not in got]
+        if LTD in got:
+            base = got[LTD]
+            used = [LTD]
+        elif LTD_NONCURRENT in got or DEBT_CURRENT in got:
+            base = got.get(LTD_NONCURRENT, Decimal(0)) + got.get(DEBT_CURRENT, Decimal(0))
+            used = [t for t in (LTD_NONCURRENT, DEBT_CURRENT) if t in got]
         else:
-            total += f.value; parts.append(f.ref())
-    if missing:
-        flags.append("LIQUIDITY_MAY_BE_UNDERSTATED")
-    for tag in ("RestrictedCashAndCashEquivalentsAtCarryingValue",):
-        f, _ = fs.instant(tag)
-        if f is not None and f.value > 0:
-            flags.append("RESTRICTED_CASH_PRESENT")
-    return total, dict(parts=parts, flags=flags, unreported=missing)
+            return None, False, [LTD, LTD_NONCURRENT, DEBT_CURRENT] + missing
+        total = base
+        if DEBT_CURRENT not in got and ST_BORROW in got:
+            total += got[ST_BORROW]
+        elif ST_BORROW in got and LTD in got:
+            total += got[ST_BORROW]
+        for t in (FL_CURRENT, FL_NONCURRENT):
+            if t in got:
+                total += got[t]
+        complete = not missing
+        return total, complete, missing
 
 
-def _compare(fs, due, due_complete, due_ev, label):
-    """due = known amount due (a lower bound unless due_complete)."""
-    liq, lev = liquidity(fs)
-    ev = _ev(fs, due=due, due_complete=due_complete, **due_ev)
-    if liq is None:
-        if due_complete and due == 0:
-            return RiskState("CLEARED", 0.0, ev)
-        return RiskState("UNKNOWN", due, ev, lev["missing"])
-    ev.update(liquidity=liq, liquidity_inputs=lev["parts"], flags=lev["flags"],
-              liquidity_unreported=lev["unreported"])
-    need = due * THRESHOLDS["maturity_cover_min"]
-    if liq < need:                                    # even a lower bound exceeds liquidity
-        return RiskState("TRIGGERED", due, ev)
-    if due_complete:
-        return RiskState("CLEARED", due, ev)
-    return RiskState("UNKNOWN", due, ev,
-                     [f"{label}: debt components not all reported"] + due_ev.get("missing", []))
+def _src(fs, pairs):
+    return {k: dict(accession=o.accession, filed_at=o.filed_at, period_end=o.period_end)
+            for k, o in pairs.items() if o is not None}
 
 
 def current_debt_12m(fs):
-    """Debt due within 12 months vs liquidity. Balance-sheet current debt and the
-    maturity schedule are both read; the larger known amount is used."""
-    amounts, complete, ev, missing = [], False, {}, []
-    # balance-sheet route
-    dc, w = fs.instant("DebtCurrent")
-    if dc is not None:
-        amounts.append(dc.value); complete = True; ev["debt_current"] = dc.ref()
+    liq, lflags, lsources = fs.liquidity()
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=list(lflags), sources=lsources)
+    if liq is None:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=list(lflags) or ["liquidity"])
+    ev["liquidity"] = _num(liq)
+    dc, dsrc = fs.instant(DEBT_CURRENT)
+    if dc is not None and dsrc and fs.age(dc) <= CASH_STALE_DAYS:
+        ev["sources"]["debt_current"] = dsrc
+        if dc.value == 0:
+            return State("CLEARED", 0.0, evidence=ev)
+        due = dc.value
+        complete = True
     else:
-        comp, parts, miss = 0.0, [], []
-        for tag in ("LongTermDebtCurrent", "ShortTermBorrowings", "FinanceLeaseLiabilityCurrent"):
-            f, w2 = fs.instant(tag)
-            if f is None:
-                miss.append(f"{tag} ({w2})")
-            else:
-                comp += f.value; parts.append(f.ref())
-        if parts:
-            amounts.append(comp); ev["composite"] = parts
-            if not miss:
-                complete = True
-            else:
-                missing += miss
+        y1, s1 = fs.instant(Y1)
+        stb, s2 = fs.instant(ST_BORROW)
+        if y1 is not None and s1:
+            if stb is None:
+                ev["sources"]["schedule_y1"] = s1
+                return State("UNKNOWN", None, evidence=ev,
+                             missing_inputs=["ShortTermBorrowings (schedule excludes it)"])
+            ev["sources"].update(schedule_y1=s1, short_term_borrowings=s2)
+            due, complete = y1.value + stb.value, True
         else:
-            missing += miss + ["DebtCurrent (absent)"]
-    # schedule route (LTD principal only; short-term borrowings are separate)
-    y1, _ = fs.instant(Y1, SCHEDULE_MAX_AGE_DAYS)
-    if y1 is not None:
-        stb, _ = fs.instant("ShortTermBorrowings")
-        s = y1.value + (stb.value if stb else 0.0)
-        amounts.append(s); ev["schedule_y1"] = y1.ref()
-        if stb is not None:
-            complete = True
-        else:
-            missing.append("ShortTermBorrowings (needed with schedule)")
-    if not amounts:
-        return RiskState("UNKNOWN", None, _ev(fs), missing + ["no current-debt tag reported"])
-    return _compare(fs, max(amounts), complete, dict(sources=ev, missing=missing), "12m")
+            parts, tot = {}, Decimal(0)
+            for tag, key in ((LTD_CURRENT, "ltd_current"), (ST_BORROW, "short_term_borrowings"),
+                             (FL_CURRENT, "finance_lease_current")):
+                o, s = fs.instant(tag)
+                if o is not None and s:
+                    parts[key] = s
+                    tot += o.value
+            if not parts:
+                return State("UNKNOWN", None, evidence=ev,
+                             missing_inputs=[DEBT_CURRENT, Y1, LTD_CURRENT, ST_BORROW, FL_CURRENT])
+            ev["sources"].update(parts)
+            if tot == 0:
+                return State("UNKNOWN", 0.0, evidence=ev,
+                             missing_inputs=["complete current-debt coverage"])
+            due, complete = tot, False
+    ev["debt_due_12m"] = _num(due)
+    if due > liq:
+        return State("TRIGGERED", _num(due), band="HIGH", evidence=ev)
+    if complete:
+        return State("CLEARED", _num(due), evidence=ev)
+    ev["flags"].append("INCOMPLETE_COMPONENTS")
+    return State("UNKNOWN", _num(due), evidence=ev, missing_inputs=["complete current-debt coverage"])
 
 
 def maturity_24m(fs):
-    """Debt due within 24 months = year one + year two (+ short-term borrowings)."""
-    y1, r1 = fs.instant(Y1, SCHEDULE_MAX_AGE_DAYS)
-    y2, r2 = fs.instant(Y2, SCHEDULE_MAX_AGE_DAYS)
-    if y1 is None or y2 is None:
-        miss = [f"{n} ({r})" for n, f, r in ((Y1, y1, r1), (Y2, y2, r2)) if f is None]
-        return RiskState("UNKNOWN", None, _ev(fs), miss)
-    if y1.accession != y2.accession or y1.period_end != y2.period_end:
-        return RiskState("UNKNOWN", None, _ev(fs, year_one=y1.ref(), year_two=y2.ref()),
-                         ["schedule years come from different filings or periods"])
-    stb, _ = fs.instant("ShortTermBorrowings")
-    due = y1.value + y2.value + (stb.value if stb else 0.0)
-    return _compare(fs, due, stb is not None, dict(year_one=y1.ref(), year_two=y2.ref(),
-                    missing=[] if stb else ["ShortTermBorrowings (absent)"]), "24m")
+    liq, lflags, lsources = fs.liquidity()
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=list(lflags), sources=lsources)
+    if liq is None:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["liquidity"])
+    ev["liquidity"] = _num(liq)
+    y1, s1 = fs.instant(Y1)
+    y2, s2 = fs.instant(Y2)
+    if y1 is None and y2 is None:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=[Y1, Y2])
+    if y1 is None or y2 is None or s1["accession"] != s2["accession"] or s1["period_end"] != s2["period_end"]:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["both maturity years from one filing"])
+    if fs.age(y1) > SCHEDULE_STALE_DAYS:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["maturity schedule stale"])
+    stb, s3 = fs.instant(ST_BORROW)
+    ev["sources"].update(schedule_y1=s1, schedule_y2=s2)
+    due = y1.value + y2.value
+    if stb is not None and s3:
+        due += stb.value
+        ev["sources"]["short_term_borrowings"] = s3
+        complete = True
+    else:
+        complete = False
+    ev["debt_due_24m"] = _num(due)
+    if due > liq:
+        return State("TRIGGERED", _num(due), band="HIGH", evidence=ev)
+    if complete:
+        return State("CLEARED", _num(due), evidence=ev)
+    ev["flags"].append("INCOMPLETE_COMPONENTS")
+    return State("UNKNOWN", _num(due), evidence=ev, missing_inputs=[ST_BORROW])
 
 
 def interest_coverage(fs):
-    """TTM EBIT / TTM interest. CLEARED/TRIGGERED only on reported numbers."""
-    ebit, re_, pe = fs.ttm("OperatingIncomeLoss")
-    interest, ri, pi = None, None, []
-    for tag in ("InterestExpense", "InterestExpenseDebt"):
-        f, r, parts = fs.ttm(tag)
-        if f is not None:
-            interest, ri, pi = f, None, parts; src = tag; break
-        ri = r
-    debt_pos, debt_zero = [], []
-    for tag in DEBT_TAGS:
-        f, _ = fs.instant(tag)
-        if f is not None:
-            (debt_pos if f.value > 0 else debt_zero).append(f.ref())
-    ev = _ev(fs, debt_positive=debt_pos, debt_reported_zero=debt_zero)
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[], sources={})
+    ebit, why, parts = fs.ttm(EBIT)
+    interest, iwhy, iparts = fs.ttm(INT)
+    source = INT
     if interest is None:
-        # positive evidence of no debt: long-term and current debt both reported, all zero
-        lt = any(x["tag"] in ("LongTermDebt", "LongTermDebtNoncurrent") for x in debt_zero)
-        cur = any(x["tag"] in ("DebtCurrent", "LongTermDebtCurrent") for x in debt_zero)
-        if lt and cur and not debt_pos:
-            return RiskState("CLEARED", None, dict(ev, note="reported zero debt, no interest"))
-        return RiskState("UNKNOWN", None, ev,
-                         [f"interest expense TTM ({ri})"] +
-                         (["debt reported but no interest expense"] if debt_pos else []))
-    ev.update(interest_source=src, interest=interest.ref(), interest_parts=pi)
-    if interest.value < 0:
-        return RiskState("UNKNOWN", None, ev, ["negative interest expense (sign anomaly)"])
-    if interest.value == 0:
-        if debt_pos:
-            return RiskState("UNKNOWN", None, ev, ["zero interest reported but debt reported"])
-        return RiskState("CLEARED", None, dict(ev, note="explicit zero interest, no debt reported"))
+        interest, iwhy2, iparts = fs.ttm(INT_DEBT)
+        source = INT_DEBT
+    debt, complete, missing = fs.total_debt()
+    zero_debt = debt is not None and debt == 0 and complete
+    if interest is not None and interest.value == 0:
+        if debt is not None and debt > 0:
+            return State("UNKNOWN", None, evidence=ev, missing_inputs=["interest despite reported debt"])
+        if zero_debt or debt is None and not fs._cand(LTD) and not fs._cand(DEBT_CURRENT):
+            return State("CLEARED", None, evidence=ev) if zero_debt else \
+                   State("UNKNOWN", None, evidence=ev, missing_inputs=["debt position unreported"])
+        return State("CLEARED", None, evidence=ev)
+    if interest is None:
+        if debt is not None and debt > 0:
+            return State("UNKNOWN", None, evidence=ev, missing_inputs=["interest expense (debt reported)"])
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["interest expense", "debt position"])
     if ebit is None:
-        return RiskState("UNKNOWN", None, ev, [f"OperatingIncomeLoss TTM ({re_})"])
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["trailing operating income"])
+    ev["interest_source"] = source
     cov = ebit.value / interest.value
-    ev.update(ebit=ebit.ref(), ebit_parts=pe, thresholds=THRESHOLDS)
-    if cov < THRESHOLDS["coverage_trigger"]:
-        return RiskState("TRIGGERED", cov, ev)
-    ev["band"] = "WATCH" if cov < THRESHOLDS["coverage_watch"] else "COMFORTABLE"
-    return RiskState("CLEARED", cov, ev)
+    ev["coverage"] = _num(cov)
+    ev["band"] = "WATCH" if cov < INTEREST_WATCH_UPPER else "COMFORTABLE"
+    if cov < INTEREST_TRIGGER:
+        return State("TRIGGERED", _num(cov), band="HIGH", evidence=ev)
+    band = "WATCH" if cov < INTEREST_WATCH_UPPER else "NONE"
+    return State("CLEARED", _num(cov), band=band, evidence=ev)
 
 
 def convertible_exposure(fs):
-    """Convertibles are often reported only by instrument (dimensioned), which this data
-    does not carry. Absent tags are UNKNOWN; a reported positive balance is TRIGGERED."""
-    vals = []
-    for tag in ("ConvertibleDebt", "ConvertibleNotesPayable"):
-        f, _ = fs.instant(tag)
-        if f is not None:
-            vals.append(f)
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[], sources={})
+    vals = {}
+    for tag in (CONV, CONV_NOTES):
+        o, s = fs.instant(tag)
+        if o is not None and s:
+            vals[tag] = (o.value, s)
     if not vals:
-        return RiskState("UNKNOWN", None, _ev(fs),
-                         ["convertible balance not observable (tags absent or dimensioned)"])
-    tot = max(f.value for f in vals)            # the tags overlap; do not add them
-    st = "TRIGGERED" if tot > 0 else "CLEARED"
-    return RiskState(st, tot, _ev(fs, inputs=[f.ref() for f in vals]))
-
-
-# ----------------------------------------------------------------------------------
-# Remaining factors: cash runway, net debt, dilution, financing dependency
-# ----------------------------------------------------------------------------------
-OCF = "NetCashProvidedByUsedInOperatingActivities"
-CAPEX = "PaymentsToAcquirePropertyPlantAndEquipment"
-BASIC = "WeightedAverageNumberOfSharesOutstandingBasic"
-
-
-def _flows(fs):
-    """TTM operating cash flow and capex (capex is a positive payment)."""
-    ocf, r_o, p_o = fs.ttm(OCF)
-    capex, r_c, p_c = fs.ttm(CAPEX)
-    if capex is not None and capex.value < 0:
-        capex, r_c = None, "negative capex (sign anomaly)"
-    return ocf, r_o, p_o, capex, r_c, p_c
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=[CONV, CONV_NOTES])
+    tag = max(vals, key=lambda t: vals[t][0])
+    ev["sources"] = {t: vals[t][1] for t in vals}
+    if vals[tag][0] > 0:
+        return State("TRIGGERED", _num(vals[tag][0]), band="HIGH", evidence=ev)
+    return State("CLEARED", 0.0, evidence=ev)
 
 
 def cash_runway(fs):
-    """Two independent runways (operating and free cash flow). No division by zero: a
-    company with no burn is CLEARED with value None. Months = liquidity / (TTM burn / 12)."""
-    ocf, r_o, p_o, capex, r_c, p_c = _flows(fs)
-    liq, lev = liquidity(fs)
-    need = THRESHOLDS["runway_min_months"]
-    base = _ev(fs, ocf_parts=p_o, capex_parts=p_c, min_months=need)
-    if liq is not None:
-        base.update(liquidity=liq, liquidity_inputs=lev["parts"], flags=lev["flags"],
-                    liquidity_unreported=lev["unreported"])
-
-    def burning(burn, extra):
-        if liq is None:
-            return RiskState("UNKNOWN", None, dict(base, **extra), lev["missing"])
-        months = liq / (burn / 12.0)
-        return RiskState("TRIGGERED" if months < need else "CLEARED", months,
-                         dict(base, monthly_burn=burn / 12.0, **extra))
-
+    liq, lflags, lsources = fs.liquidity()
+    base = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=list(lflags), sources=lsources)
+    if liq is None:
+        st = State("UNKNOWN", None, evidence=dict(base), missing_inputs=["liquidity"])
+        return {"operating": st, "fcf": State("UNKNOWN", None, evidence=dict(base), missing_inputs=["liquidity"])}
+    ocf, why, _ = fs.ttm(OCF)
+    cap, cwhy, _ = fs.ttm(CAPEX)
+    ev = dict(base)
+    ev["liquidity"] = _num(liq)
     if ocf is None:
-        op = RiskState("UNKNOWN", None, base, [f"{OCF} TTM ({r_o})"])
-    elif ocf.value >= 0:
-        op = RiskState("CLEARED", None, dict(base, ocf=ocf.ref(), note="no operating cash burn"))
-    else:
-        op = burning(-ocf.value, dict(ocf=ocf.ref()))
-
-    if ocf is None:
-        fcf = RiskState("UNKNOWN", None, base, [f"{OCF} TTM ({r_o})"])
-    elif capex is None:
-        if ocf.value < 0 and op.status == "TRIGGERED":
-            # capex >= 0, so free-cash-flow burn is at least the operating burn
-            fcf = RiskState("TRIGGERED", op.value, dict(
-                base, ocf=ocf.ref(), note="capex missing: runway is AT MOST this many months"),
-                [f"{CAPEX} TTM ({r_c})"])
+        op = State("UNKNOWN", None, evidence=dict(ev), missing_inputs=["trailing operating cash flow"])
+        fcf = State("UNKNOWN", None, evidence=dict(ev), missing_inputs=["trailing operating cash flow"])
+        return {"operating": op, "fcf": fcf}
+    ev["ttm_operating_cash_flow"] = _num(ocf.value)
+    if ocf.value >= 0:
+        op = State("CLEARED", None, evidence=dict(ev))
+        if cap is None:
+            fcf = State("UNKNOWN", None, evidence=dict(ev), missing_inputs=[CAPEX])
+        elif ocf.value - cap.value >= 0:
+            fcf = State("CLEARED", None, evidence=dict(ev))
         else:
-            fcf = RiskState("UNKNOWN", None, dict(base, ocf=ocf.ref()), [f"{CAPEX} TTM ({r_c})"])
+            burn = abs(ocf.value - cap.value) / 12
+            months = liq / burn
+            fcf = State("TRIGGERED" if months < RUNWAY_TRIGGER_MONTHS else "CLEARED",
+                        _num(months), band="HIGH" if months < RUNWAY_TRIGGER_MONTHS else "NONE",
+                        evidence=dict(ev))
+        return {"operating": op, "fcf": fcf}
+    burn = abs(ocf.value) / 12
+    months = liq / burn
+    op = State("TRIGGERED" if months < RUNWAY_TRIGGER_MONTHS else "CLEARED", _num(months),
+               band="HIGH" if months < RUNWAY_TRIGGER_MONTHS else "NONE", evidence=dict(ev))
+    if cap is None:
+        fev = dict(ev)
+        fev["note"] = f"AT MOST {_num(months):.1f} months: capex missing, FCF burn >= operating burn"
+        fev["flags"] = fev["flags"] + [CAPEX + "_MISSING"]
+        fcf = State("TRIGGERED" if months < RUNWAY_TRIGGER_MONTHS else "UNKNOWN", _num(months),
+                    band="HIGH" if months < RUNWAY_TRIGGER_MONTHS else "NONE",
+                    evidence=fev, missing_inputs=[CAPEX])
     else:
-        f = ocf.value - capex.value
-        extra = dict(ocf=ocf.ref(), capex=capex.ref(), ttm_fcf=f)
-        fcf = (RiskState("CLEARED", None, dict(base, **extra, note="no free-cash-flow burn"))
-               if f >= 0 else burning(-f, extra))
-    return dict(operating=op, fcf=fcf)
-
-
-def total_debt(fs):
-    """Interest-bearing debt with a strict hierarchy (no double counting).
-    Base: LongTermDebt (assumed to include current maturities); else
-    LongTermDebtNoncurrent + current (DebtCurrent, else LongTermDebtCurrent).
-    Then ShortTermBorrowings (not when DebtCurrent was used: it already includes them),
-    and finance leases. Returns (amount|None, complete, info)."""
-    parts, unreported, flags = [], [], []
-    base, base_complete, via_debt_current = None, False, False
-    ltd, _ = fs.instant("LongTermDebt")
-    if ltd is not None:
-        base, base_complete = ltd.value, True
-        parts.append(ltd.ref()); flags.append("ASSUMES_LONGTERMDEBT_INCLUDES_CURRENT_MATURITIES")
-    else:
-        nc, _ = fs.instant("LongTermDebtNoncurrent")
-        dc, _ = fs.instant("DebtCurrent")
-        cur = dc
-        if cur is None:
-            cur, _ = fs.instant("LongTermDebtCurrent")
-        via_debt_current = dc is not None
-        known = [f for f in (nc, cur) if f is not None]
-        if known:
-            base = sum(f.value for f in known)
-            parts += [f.ref() for f in known]
-            base_complete = nc is not None and cur is not None
-            if not base_complete:
-                unreported.append("LongTermDebtNoncurrent" if nc is None else "current debt")
-    if base is None:
-        return None, False, dict(parts=[], unreported=["LongTermDebt / LongTermDebtNoncurrent / "
-                                                       "DebtCurrent (all absent)"], flags=[])
-    total = base
-    minor = [("FinanceLeaseLiabilityCurrent",), ("FinanceLeaseLiabilityNoncurrent",)]
-    if not via_debt_current:
-        minor.insert(0, ("ShortTermBorrowings",))
-    minor_missing = []
-    for (tag,) in minor:
-        f, _ = fs.instant(tag)
-        if f is None:
-            minor_missing.append(tag)
+        fcfv = ocf.value - cap.value
+        fev = dict(ev)
+        fev["ttm_free_cash_flow"] = _num(fcfv)
+        if fcfv >= 0:
+            fcf = State("CLEARED", None, evidence=fev)
         else:
-            total += f.value; parts.append(f.ref())
-    unreported += minor_missing
-    complete = base_complete and (not minor_missing or not STRICT_MINOR_DEBT_COMPONENTS)
-    return total, complete, dict(parts=parts, unreported=unreported, flags=flags)
+            fb = abs(fcfv) / 12
+            fm = liq / fb
+            fcf = State("TRIGGERED" if fm < RUNWAY_TRIGGER_MONTHS else "CLEARED", _num(fm),
+                        band="HIGH" if fm < RUNWAY_TRIGGER_MONTHS else "NONE", evidence=fev)
+    return {"operating": op, "fcf": fcf}
 
 
 def net_debt(fs):
-    """Net debt = interest-bearing debt - unrestricted cash (client basis); a liquidity-
-    inclusive figure is reported as a secondary value. A reported but incomplete debt
-    total is a LOWER BOUND: it may TRIGGER but can never CLEAR (flag INCOMPLETE_COMPONENTS).
-    Trigger rule (developer-chosen, needs client sign-off): net debt above cash."""
-    debt, complete, info = total_debt(fs)
-    if debt is None:
-        return RiskState("UNKNOWN", None, _ev(fs), info["unreported"])
-    cash, why = fs.instant("CashAndCashEquivalentsAtCarryingValue")
-    ev = _ev(fs, total_debt=debt, debt_complete=complete, debt_inputs=info["parts"],
-             debt_unreported=info["unreported"], cash_basis="unrestricted_cash",
-             flags=list(info["flags"]))
-    if cash is None:
-        return RiskState("UNKNOWN", None, ev, [f"CashAndCashEquivalentsAtCarryingValue ({why})"])
-    liq, lev = liquidity(fs)
-    nd = debt - cash.value
-    ev.update(cash=cash.ref(), net_debt_liquidity_basis=(debt - liq) if liq is not None else None)
+    """DESCRIPTIVE ONLY (client Decision 3, 16 Dec): never TRIGGERED.
+    Complete measurement -> CLEARED (measurement complete, not 'no risk').
+    Incomplete -> UNKNOWN carrying a lower bound; may never clear."""
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[], sources={})
+    total, complete, missing = fs.total_debt()
+    cash, csrc = fs.instant(CASH)
+    liq, lflags, lsources = fs.liquidity()
+    if total is None:
+        ev["debt_unreported"] = True
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=missing)
+    ev["debt_unreported"] = False
+    ev["total_debt"] = _num(total)
+    ev["missing_components"] = missing
+    if cash is not None and csrc:
+        ev["unrestricted_cash"] = _num(cash.value)
+        ev["sources"]["cash"] = csrc
+    if liq is not None:
+        ev["net_debt_liquidity_basis"] = _num(total - liq)
     if not complete:
         ev["flags"].append("INCOMPLETE_COMPONENTS")
-    if nd > cash.value * THRESHOLDS["net_debt_over_liquidity"]:
-        return RiskState("TRIGGERED", nd, ev)
-    if complete:
-        return RiskState("CLEARED", nd, ev)
-    return RiskState("UNKNOWN", nd, ev, [f"debt components not all reported: {info['unreported']}"])
+        val = _num(total - cash.value) if cash is not None else None
+        if val is not None and cash is not None and val > _num(cash.value):
+            ev["flags"].append("NET_DEBT_LOWER_BOUND_EXCEEDS_CASH")
+        return State("UNKNOWN", val, evidence=ev, missing_inputs=missing)
+    return State("CLEARED", _num(total - cash.value) if cash is not None else None, evidence=ev)
 
 
-def _pair(fs, years):
-    """Latest (current, prior) basic-share points from ONE filing, same duration class,
-    `years` apart. One filing restates its own comparatives (splits), so the basis matches.
-    Multi-year horizons use annual points only."""
-    pts = []
-    for f in fs.rows:
-        if f.tag == BASIC and f.period_start is not None:
-            c = _cls((f.period_end - f.period_start).days + 1)
-            if c and (years == 1 or c == "annual"):
-                pts.append((c, f))
+def _share_pairs(fs, cls):
+    """(cur, prior) same-filing pairs for a duration class, latest first."""
+    obs = [o for o in fs._cand(BASIC, "shares") if o.days() and cls[0] <= o.days() <= cls[1]]
+    out = []
+    by_acc = {}
+    for o in obs:
+        by_acc.setdefault(o.accession, []).append(o)
+    for acc, group in by_acc.items():
+        group.sort(key=lambda o: o.period_end)
+        for i in range(1, len(group)):
+            cur, prior = group[i], group[i - 1]
+            if 340 <= (_d(cur.period_end) - _d(prior.period_end)).days <= 390:
+                out.append((cur, prior, acc))
+    out.sort(key=lambda t: t[0].period_end)
+    return out
+
+
+def _annual_points(fs):
+    by_acc = {}
+    for o in fs._cand(BASIC, "shares"):
+        if o.days() and ANNUAL[0] <= o.days() <= ANNUAL[1]:
+            by_acc.setdefault(o.accession, []).append(o)
     best = None
-    for c, p in pts:
-        for c2, q in pts:
-            if (q is not p and q.accession == p.accession and c2 == c
-                    and abs((p.period_end - q.period_end).days - 365 * years) <= 8 + 3 * years):
-                key = (p.period_end, p.filed_at, p.accession or "")
-                if best is None or key > best[0]:
-                    best = (key, p, q)
-    return None if best is None else (best[1], best[2])
+    for acc, group in by_acc.items():
+        group.sort(key=lambda o: o.period_end)
+        if best is None or group[-1].period_end > best[-1].period_end:
+            best = group
+    return best or []
 
 
-def dilution(fs, years):
-    """1-year: change in basic weighted-average shares; >10% is a WATCH band, never a trigger.
-    Multi-year: annualized (S_last/S_first)^(1/T)-1; >5% WATCH, >10% TRIGGERED/HIGH,
-    >20% TRIGGERED/SEVERE. Share-count ratio >=1.5x either way -> UNKNOWN + VERIFY.
-    Current (1-year) data older than 150 days carries a stale warning, older than 200 is UNKNOWN."""
-    pair = _pair(fs, years)
-    if pair is None:
-        return RiskState("UNKNOWN", None, _ev(fs, horizon_years=years),
-                         [f"{BASIC}: {years}-year pair from one filing"])
-    cur, pri = pair
-    age = (fs.asof - cur.period_end).days
-    ev = _ev(fs, latest=cur.ref(), prior=pri.ref(), horizon_years=years, share_basis="basic_weighted_average",
-             source_accession=cur.accession, data_age_days=age, flags=[])
-    if (years == 1 and age > THRESHOLDS["share_stale_days"]) or age > THRESHOLDS["share_history_max_days"]:
-        return RiskState("UNKNOWN", None, ev, [f"{BASIC} (stale, {age} days)"])
-    if years == 1 and age > THRESHOLDS["share_current_days"]:
-        ev["flags"].append("SHARE_DATA_STALE_WARNING")
-    if cur.value <= 0 or pri.value <= 0:
-        return RiskState("UNKNOWN", None, ev, ["non-positive share count"])
-    ratio = cur.value / pri.value
-    ev["ratio"] = ratio
-    lim = THRESHOLDS["split_like_ratio"]
-    if ratio >= lim or ratio <= 1 / lim:
-        ev["flags"].append("SHARE_DISCONTINUITY_QUARANTINE_FOR_VERIFICATION")
-        return RiskState("UNKNOWN", ratio - 1, ev, ["share-count discontinuity: split, merger or class change?"], "VERIFY")
-    change = ratio - 1
-    ev["change"] = change
-    if years == 1:
-        return RiskState("CLEARED", change, ev, [], "WATCH" if change > THRESHOLDS["dilution_1y"] else "NONE")
-    ann = ratio ** (1.0 / years) - 1
-    ev["annualized"] = ann
-    if ann > THRESHOLDS["dilution_annual_severe"]:
-        return RiskState("TRIGGERED", ann, ev, [], "SEVERE")
-    if ann > THRESHOLDS["dilution_annual_trigger"]:
-        return RiskState("TRIGGERED", ann, ev, [], "HIGH")
-    return RiskState("CLEARED", ann, ev, [], "WATCH" if ann > THRESHOLDS["dilution_annual_watch"] else "NONE")
+def dilution(fs, horizon):
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[], sources={})
+    if horizon == 1:
+        pairs = [p for p in _share_pairs(fs, QUARTER)]
+        basis = "weighted_average_basic_quarterly_yoy"
+        if pairs:
+            cur, prior, acc = pairs[-1]
+            age = fs.age(cur)
+            if age > SHARE_STALE_WARN_DAYS:
+                return State("UNKNOWN", None, evidence=ev, missing_inputs=["current share data stale"])
+            if age > SHARE_CURRENT_DAYS:
+                ev["flags"].append("SHARE_DATA_STALE_WARNING")
+        else:
+            pts = _annual_points(fs)
+            basis = "weighted_average_basic_annual_yoy"
+            if len(pts) < 2 or fs.age(pts[-1]) > SHARE_STALE_WARN_DAYS:
+                return State("UNKNOWN", None, evidence=ev, missing_inputs=["current share data stale or absent"])
+            cur, prior, acc = pts[-1], pts[-2], pts[-1].accession
+        ratio = cur.value / prior.value
+        ev.update(source_accession=acc, share_basis=basis,
+                  measurement_period_years=1,
+                  periods=[prior.period_end, cur.period_end])
+        if ratio >= SHARE_DISCONTINUITY or ratio <= 1 / SHARE_DISCONTINUITY:
+            ev["flags"].append("SHARE_DISCONTINUITY_QUARANTINE_FOR_VERIFICATION")
+            return State("UNKNOWN", None, band="VERIFY", evidence=ev,
+                         missing_inputs=["share basis unverifiable (split/merger suspected)"])
+        change = ratio - 1
+        ev["dilution_1y"] = _num(change)
+        band = "WATCH" if change > DILUTION_1Y_WATCH else "NONE"
+        return State("CLEARED", _num(change), band=band, evidence=ev)
+    pts = _annual_points(fs)
+    if len(pts) < horizon + 1 or fs.age(pts[-1]) > SHARE_HISTORY_DAYS:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=[f"{horizon}+1 comparable annual share points"])
+    cur, first = pts[-1], pts[-1 - horizon]
+    ev.update(source_accession=cur.accession, share_basis="basic_weighted_average",
+              measurement_period_years=horizon, periods=[first.period_end, cur.period_end])
+    ratio = cur.value / first.value
+    annualized = ratio ** (Decimal(1) / Decimal(horizon)) - 1
+    ev["annualized"] = _num(annualized)
+    if ratio >= SHARE_DISCONTINUITY or ratio <= 1 / SHARE_DISCONTINUITY:
+        ev["flags"].append("EXTREME_DILUTION_REVIEW")   # within-filing: warning, not quarantine
+    a = annualized
+    if a > DILUTION_ANNUAL_SEVERE:
+        return State("TRIGGERED", _num(a), band="SEVERE", evidence=ev)
+    if a > DILUTION_ANNUAL_TRIGGER:
+        return State("TRIGGERED", _num(a), band="HIGH", evidence=ev)
+    if a > DILUTION_ANNUAL_WATCH:
+        return State("CLEARED", _num(a), band="WATCH", evidence=ev)
+    return State("CLEARED", _num(a), band="NONE", evidence=ev)
 
 
 def dilution_assessment(fs):
-    """Overall dilution: the status comes from the annualized multi-year test (3 years, else 2).
-    A 1-year WATCH never escalates it; if the multi-year test cannot be computed the overall
-    result stays UNKNOWN but carries the WATCH. A discontinuity anywhere -> UNKNOWN + VERIFY."""
-    d1, d2, d3 = dilution(fs, 1), dilution(fs, 2), dilution(fs, 3)
-    multi = d3 if d3.status != "UNKNOWN" or d3.band == "VERIFY" else d2
-    if multi.status == "UNKNOWN" and multi.band != "VERIFY" and d2.band == "VERIFY":
-        multi = d2
-    ev = _ev(fs, dilution_1y=d1.value, dilution_2y=d2.value, dilution_3y=d3.value,
-             annualized_dilution=multi.value if multi.status != "UNKNOWN" else None,
-             measurement_period_years=multi.evidence.get("horizon_years") if multi.status != "UNKNOWN" else None,
-             share_basis="basic_weighted_average",
-             source_accession=(multi.evidence if multi.status != "UNKNOWN" else d1.evidence).get("source_accession"),
-             flags=sorted(set(d1.evidence.get("flags", []) + multi.evidence.get("flags", []))))
-    if "VERIFY" in (d1.band, multi.band):
-        ev["flags"] = sorted(set(ev["flags"] + ["SHARE_DISCONTINUITY_QUARANTINE_FOR_VERIFICATION"]))
-        return RiskState("UNKNOWN", None, ev, ["share-count discontinuity"], "VERIFY")
-    band = multi.band if multi.status != "UNKNOWN" else "NONE"
-    if d1.band == "WATCH" and band == "NONE":
+    one = dilution(fs, 1)
+    multi, years = None, None
+    for h in (3, 2):
+        st = dilution(fs, h)
+        if st.status != "UNKNOWN":
+            multi, years = st, h
+            break
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[],
+              dilution_1y=one.evidence.get("dilution_1y"),
+              dilution_2y=None, dilution_3y=None,
+              annualized_dilution=None, measurement_period_years=None,
+              share_basis="basic_weighted_average",
+              one_year_basis=one.evidence.get("share_basis"),
+              source_accession=(multi or one).evidence.get("source_accession"))
+    if multi is not None:
+        ev["annualized_dilution"] = multi.evidence.get("annualized")
+        ev["measurement_period_years"] = years
+        ev[f"dilution_{years}y"] = multi.value
+        ev["source_accession"] = multi.evidence.get("source_accession")
+    flags = list(dict.fromkeys(one.evidence.get("flags", []) + (multi.evidence.get("flags", []) if multi else [])))
+    ev["flags"] = flags
+    if one.band == "VERIFY":
+        return State("UNKNOWN", one.value, band="VERIFY", evidence=ev, missing_inputs=one.missing_inputs)
+    if multi is None:
+        band = "WATCH" if one.band == "WATCH" else "NONE"
+        return State("UNKNOWN", None, band=band, evidence=ev,
+                     missing_inputs=["comparable multi-year share observations"])
+    band = multi.band
+    if one.band == "WATCH" and band == "NONE":
         band = "WATCH"
-    if multi.status == "UNKNOWN":
-        return RiskState("UNKNOWN", None, ev, multi.missing_inputs, d1.band if d1.band == "WATCH" else "NONE")
-    return RiskState(multi.status, multi.value, ev, [], band)
+    return State(multi.status, multi.value, band=band, evidence=ev, missing_inputs=multi.missing_inputs)
 
 
 def post_filing_issuance(fs):
-    """Cover-page share count vs latest balance-sheet count. >10% -> CLEARED + WATCH (a
-    warning, never a trigger). Ratio >=1.5x either way -> UNKNOWN + VERIFY."""
-    cover, _ = fs.instant("EntityCommonStockSharesOutstanding")
-    bs, _ = fs.instant("CommonStockSharesOutstanding")
-    if cover is None or bs is None:
-        miss = [t for t, f in (("EntityCommonStockSharesOutstanding", cover),
-                               ("CommonStockSharesOutstanding", bs)) if f is None]
-        return RiskState("UNKNOWN", None, _ev(fs), [f"{t} (absent or stale)" for t in miss])
-    ev = _ev(fs, cover=cover.ref(), balance_sheet=bs.ref(), flags=[])
-    if cover.period_end <= bs.period_end or bs.value <= 0:
-        return RiskState("UNKNOWN", None, ev, ["cover count is not later than the balance sheet"])
-    ratio = cover.value / bs.value
-    ev["ratio"] = ratio
-    lim = THRESHOLDS["split_like_ratio"]
-    if ratio >= lim or ratio <= 1 / lim:
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[], sources={})
+    bs, bsrc = fs.instant(BS_SHARES, "shares")
+    cv, csrc = fs.instant(COVER_SHARES, "shares")
+    if bs is None or cv is None:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["balance-sheet or cover-page share count"])
+    if cv.period_end <= bs.period_end:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["cover count newer than balance sheet"])
+    ev["sources"] = dict(balance_sheet=bsrc, cover_page=csrc)
+    ratio = cv.value / bs.value
+    if ratio >= SHARE_DISCONTINUITY or ratio <= 1 / SHARE_DISCONTINUITY:
         ev["flags"].append("SHARE_DISCONTINUITY_QUARANTINE_FOR_VERIFICATION")
-        return RiskState("UNKNOWN", ratio - 1, ev, ["cannot tell a split from a major issuance"], "VERIFY")
-    return RiskState("CLEARED", ratio - 1, ev, [],
-                     "WATCH" if ratio - 1 > THRESHOLDS["post_filing_issuance"] else "NONE")
+        return State("UNKNOWN", None, band="VERIFY", evidence=ev,
+                     missing_inputs=["split indistinguishable from issuance"])
+    change = ratio - 1
+    ev["change"] = _num(change)
+    band = "WATCH" if change > POST_FILING_WATCH else "NONE"
+    return State("CLEARED", _num(change), band=band, evidence=ev)
 
 
 def financing_dependency(fs):
-    """Dollar position first: trailing-12-month free-cash-flow shortfall (a proxy, NOT a
-    forecast) + debt due in 12 months, against unrestricted liquidity. The ratio is only
-    computed when liquidity >= $1M (a validity floor, not a safety level). Suppressing the
-    ratio never suppresses an established shortfall: needs above liquidity TRIGGER anyway.
-    Partial needs are a lower bound: they can trigger, never clear."""
-    liq, lev = liquidity(fs)
-    ocf, r_o, p_o, capex, r_c, p_c = _flows(fs)
-    due = current_debt_12m(fs)
-    ev = _ev(fs, overlaps_with=["debt_maturity_12m", "cash_runway"],
-             shortfall_basis="trailing_12m_proxy", flags=[])
+    ev = dict(asof=fs.asof, formula_version=FORMULA_VERSION, flags=[], sources={},
+              shortfall_basis="trailing_12m_proxy",
+              overlaps=["cash_runway", "debt_due_12m"])
+    liq, lflags, lsources = fs.liquidity()
     if liq is None:
-        return RiskState("UNKNOWN", None, ev, lev["missing"])
-    miss = []
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["liquidity"])
+    ev["liquidity"] = _num(liq)
+    ocf, why, _ = fs.ttm(OCF)
+    cap, cwhy, _ = fs.ttm(CAPEX)
     if ocf is None:
-        miss.append(f"{OCF} TTM ({r_o})")
-    if "due" not in due.evidence:
-        miss.append("debt due in 12 months")
-    if miss:
-        ev.update(liquidity=liq)
-        return RiskState("UNKNOWN", None, ev, miss + due.missing_inputs)
-    complete = bool(due.evidence["due_complete"])
-    if capex is None:
-        shortfall, complete = max(0.0, -ocf.value), False
-        miss.append(f"{CAPEX} TTM ({r_c})")
-    else:
-        shortfall = max(0.0, capex.value - ocf.value)
-    needs = shortfall + due.evidence["due"]
-    ev.update(liquidity=liq, fcf_shortfall=shortfall, debt_due_12m=due.evidence["due"],
-              debt_due_complete=bool(due.evidence["due_complete"]), cash_needs=needs,
-              liquidity_inputs=lev["parts"], flags=list(lev["flags"]), ratio=None)
-    unknown_why = miss + due.missing_inputs
-    if liq < THRESHOLDS["min_liquidity_usd"]:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["trailing operating cash flow"])
+    bound = cap is None
+    fcf = None if bound else ocf.value - cap.value
+    shortfall = max(Decimal(0), -fcf) if fcf is not None else max(Decimal(0), -ocf.value)
+    ev["fcf_shortfall"] = _num(shortfall)
+    if bound:
+        ev["flags"].append("SHORTFALL_IS_LOWER_BOUND")
+    d12 = current_debt_12m(fs)
+    if d12.status == "UNKNOWN" and d12.value is None:
+        return State("UNKNOWN", None, evidence=ev, missing_inputs=["debt due in 12 months"])
+    due = Decimal(str(d12.value or 0))
+    needs = shortfall + due
+    ev["debt_due_12m"] = _num(due)
+    ev["funding_need"] = _num(needs)
+    if needs > liq:
+        if liq >= RATIO_FLOOR_USD:
+            ev["ratio"] = _num(needs / liq)
+            return State("TRIGGERED", _num(needs / liq), band="HIGH", evidence=ev)
+        ev["ratio"] = None
         ev["flags"].append("LOW_LIQUIDITY_DENOMINATOR")
-        if needs > liq and needs > 0:
-            return RiskState("TRIGGERED", None, ev)
-        return RiskState("UNKNOWN", None, ev, unknown_why or ["liquidity below ratio-validity floor"])
-    ratio = needs / liq
-    ev["ratio"] = ratio
-    if ratio > THRESHOLDS["financing_dependency"]:
-        return RiskState("TRIGGERED", ratio, ev)
-    if complete:
-        return RiskState("CLEARED", ratio, ev)
-    return RiskState("UNKNOWN", ratio, ev, unknown_why)
+        return State("TRIGGERED", None, band="HIGH", evidence=ev)
+    if bound or liq < RATIO_FLOOR_USD:
+        if liq < RATIO_FLOOR_USD:
+            ev["flags"].append("LOW_LIQUIDITY_DENOMINATOR")
+        ev["ratio"] = _num(needs / liq) if liq >= RATIO_FLOOR_USD else None
+        return State("UNKNOWN", None, evidence=ev,
+                     missing_inputs=["complete shortfall" if bound else "meaningful liquidity denominator"])
+    ev["ratio"] = _num(needs / liq)
+    return State("CLEARED", _num(needs / liq), evidence=ev)
