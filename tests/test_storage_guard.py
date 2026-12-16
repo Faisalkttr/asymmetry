@@ -79,3 +79,22 @@ def test_daily_job_has_guards():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                             "jobs", "daily.py")).read()
     assert src.count("storage_guard.check") >= 2
+
+
+def test_one_off_exception_runs_past_800_but_stops_at_850():
+    from asymx import storage_guard as g
+    assert not g.allowed(808_812_544, "backfill")            # normal backfill: blocked
+    assert g.allowed(808_812_544, "exception")               # client exception: allowed
+    assert g.allowed(849_999_999, "exception")
+    assert not g.allowed(850_000_000, "exception")           # hard stop
+    assert not g.allowed(850_000_000, "bulk")
+
+
+def test_quality_tags_only_last_five_years():
+    from asymx.ingest import sec
+    from datetime import date
+    cf = {"facts": {"us-gaap": {"Assets": {"units": {"USD": [
+        {"end": "2025-12-31", "val": 5, "filed": "2026-02-01", "accn": "A"},
+        {"end": "2015-12-31", "val": 4, "filed": "2016-02-01", "accn": "B"}]}}}}}
+    rows = sec.raw_fact_rows("1", cf, today=date(2026, 12, 16))["rows"]
+    assert [r["period_end"] for r in rows] == ["2025-12-31"]

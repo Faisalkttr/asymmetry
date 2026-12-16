@@ -9,9 +9,11 @@ from asymx.ingest.sec import TAGS
 ASOF = date(2026, 12, 17)
 
 
-def test_candidate_tags_not_ingested_before_review():
-    added = [t for t in Q.QUALITY_NEW_TAGS if t in TAGS]
-    assert not added, f"ingested before review; update QUALITY_NEW_TAGS consciously: {added}"
+def test_quality_tags_ingested_and_recent_scoped():
+    from asymx.ingest import sec
+    assert set(Q.QUALITY_NEW_TAGS) == set(sec.QUALITY_TAGS)
+    assert sec.QUALITY_TAGS <= sec.TAGSET and sec.QUALITY_TAGS <= sec.RECENT_SCOPED_TAGS
+    assert not (sec.QUALITY_TAGS & sec.SURVIVAL_TAGS)
 
 
 def o(tag, start, end, acc="K1", filed="2026-02-20"):

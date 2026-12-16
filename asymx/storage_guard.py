@@ -41,16 +41,23 @@ def db_bytes(dsn):
         return c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
 
 
+def _limit(purpose):
+    # 'exception' = the client's one-off permission (16 Dec 2026, quality-tag backfill): it may
+    # run past the 800 MB backfill line but never past the 850 MB hard stop.
+    return STOP_BACKFILL_BYTES if purpose == "backfill" else SUSPEND_BULK_BYTES
+
+
 def allowed(db_b, purpose):
-    """purpose: 'bulk' (daily promotions / facts refresh) or 'backfill' (nonessential)."""
-    return db_b < (SUSPEND_BULK_BYTES if purpose == "bulk" else STOP_BACKFILL_BYTES)
+    """purpose: 'bulk' (daily promotions / facts refresh), 'backfill' (nonessential) or
+    'exception' (the named one-off; hard stop = the 850 MB suspend line)."""
+    return db_b < _limit(purpose)
 
 
 def check(dsn, purpose, what=""):
     """Returns True when growth is allowed. Always prints one line with bytes, MB, MiB, time."""
     b = db_bytes(dsn)
     ok = allowed(b, purpose)
-    lim = SUSPEND_BULK_BYTES if purpose == "bulk" else STOP_BACKFILL_BYTES
+    lim = _limit(purpose)
     if ok:
         print(f"STORAGE GUARD ok: {what or purpose} · {describe(b)} · limit {lim/1e6:,.0f} MB ({level(b)})")
     else:

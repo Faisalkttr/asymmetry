@@ -50,6 +50,9 @@ TAGS = [
     "LongTermDebtMaturitiesRepaymentsOfPrincipalAfterYearFive",
     "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent",
     "InterestExpenseDebt", "WeightedAverageNumberOfSharesOutstandingBasic",
+    # Quality-engine inputs (client decision 16 Dec 2026: option A + one-off exception).
+    "CostOfRevenue", "Assets", "AccountsPayableCurrent", "PropertyPlantAndEquipmentNet",
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
 ]
 TAGSET = set(TAGS)
 
@@ -70,6 +73,12 @@ SURVIVAL_TAGS = frozenset({
     "WeightedAverageNumberOfSharesOutstandingBasic",
 })
 SURVIVAL_RECENT_YEARS = 5
+# Quality-engine tags: same 5-year look-back as the survival tags (matches the 5y durability horizon).
+QUALITY_TAGS = frozenset({
+    "CostOfRevenue", "Assets", "AccountsPayableCurrent", "PropertyPlantAndEquipmentNet",
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+})
+RECENT_SCOPED_TAGS = SURVIVAL_TAGS | QUALITY_TAGS
 
 
 def _norm_date(s):
@@ -259,7 +268,7 @@ def raw_fact_rows(cik, cf, source_kind="companyfacts", today=None):
                     source_count += 1
                     if "end" not in e or "filed" not in e:
                         skipped += 1; continue
-                    if tag in SURVIVAL_TAGS and str(e["end"]) < cutoff:
+                    if tag in RECENT_SCOPED_TAGS and str(e["end"]) < cutoff:
                         skipped += 1; continue          # outside the survival look-back window
                     try:
                         val = float(e["val"])
