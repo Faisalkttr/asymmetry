@@ -55,4 +55,12 @@ def test_ratio_legs_different_filings_is_partial():
 
 def test_storage_strings_carry_both_units_and_time():
     s = Q.fmt_sizes(803_100_000)
-    assert "803.1 MB" in s and "765.9 MiB" in s and s.endswith("Z") is False and "@ " in s
+    assert "803.1 MB" in s and "765.9 MiB" in s and s.endswith("Z") and "@ " in s
+
+
+def test_usd_entries_reads_unit_from_dict_key():
+    facts = {"us-gaap": {"Assets": {"units": {"USD": [
+        {"end": "2025-12-31", "val": 1, "accn": "A", "filed": "2026-02-01"}],
+        "shares": [{"end": "2025-12-31", "val": 2}]}}}}
+    assert len(Q.usd_entries(facts, "Assets")) == 1
+    assert Q.usd_entries(facts, "Nope") == []

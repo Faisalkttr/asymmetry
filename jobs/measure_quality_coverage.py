@@ -28,8 +28,9 @@ CAPEX = "PaymentsToAcquirePropertyPlantAndEquipment"
 PRETAX = "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"
 DEBT_ALTS = ["LongTermDebt", "LongTermDebtNoncurrent", "DebtCurrent"]
 
-QUALITY_NEW_TAGS = ["GrossProfit", "CostOfRevenue", "Assets", "AccountsPayableCurrent",
-                    "PropertyPlantAndEquipmentNet", "DepreciationDepletionAndAmortization", PRETAX]
+# GrossProfit and DepreciationDepletionAndAmortization are already ingested.
+QUALITY_NEW_TAGS = ["CostOfRevenue", "Assets", "AccountsPayableCurrent",
+                    "PropertyPlantAndEquipmentNet", PRETAX]
 
 # role -> acceptable alternative tags (first present wins; alternatives never summed)
 FACTORS = {
@@ -61,6 +62,16 @@ def is_annual(start, end):
     if not start or not end:
         return False
     return ANNUAL[0] <= (_d(end) - _d(start)).days + 1 <= ANNUAL[1]
+
+
+def usd_entries(facts, tag):
+    """USD entries of a us-gaap tag from a companyfacts payload.
+
+    The unit is the KEY of the `units` dict ("USD"), not a field of each entry;
+    companyfacts entries carry start/end/val/accn/fy/fp/form/filed/frame only.
+    """
+    units = (facts.get("us-gaap", {}).get(tag, {}) or {}).get("units", {}) or {}
+    return list(units.get("USD", []))
 
 
 def fmt_sizes(nbytes):
@@ -206,8 +217,7 @@ def main():
             cf = sec.companyfacts(co["cik"])
             facts = cf.get("facts", {})
             for t in candidates:
-                entries = [e for u in facts.get("us-gaap", {}).get(t, {}).get("units", {}).values()
-                           for e in u if e.get("unit") == "USD" and not e.get("segment")]
+                entries = usd_entries(facts, t)
                 if entries:
                     obs[(co["cik"], t)] = [dict(period_start=e.get("start"), period_end=e.get("end"),
                                                 accession=e.get("accn"), filed_at=e.get("filed"))
