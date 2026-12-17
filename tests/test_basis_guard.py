@@ -37,12 +37,14 @@ def clean(cik="1567900"):
     return rows
 
 
+def aloy_ni_only():
+    """Prior-year NI leg restated ~10x with a sign flip; assets untouched."""
+    return clean() + [row(NI, -29_531_000, "2025-01-01", "2025-09-30", "2026-11-13", "NEW")]
+
+
 def aloy_like():
-    """Prior-year NI leg restated ~10x; assets restated ~10x; CFO leg consistent."""
-    rows = clean()
-    rows += [row(NI, -29_531_000, "2025-01-01", "2025-09-30", "2026-11-13", "NEW")]
-    rows += [inst(ASSETS, 93_389_000, "2025-12-31", "2026-05-20", "NEWA")]
-    return rows
+    """NI sign-flip restatement AND an assets restatement filed 2026-05-20."""
+    return aloy_ni_only() + [inst(ASSETS, 93_389_000, "2025-12-31", "2026-05-20", "NEWA")]
 
 
 def run(rows, asof=ASOF, ticker="ALOY", verifications=None):
@@ -52,13 +54,17 @@ def run(rows, asof=ASOF, ticker="ALOY", verifications=None):
 
 # ---- proposed tests 1-5 ---------------------------------------------------
 def test_1_discontinuity_flagged_with_both_accessions():
+    # Assets: 1,000M -> 93.389M, same sign, ratio 10.7 -> magnitude discontinuity.
     _, reg = run(aloy_like())
-    e = [x for x in reg.entries() if x.tag == NI][0]
+    e = [x for x in reg.entries() if x.tag == ASSETS][0]
     assert B.FLAG_CHANGE in e.kinds and e.status == B.UNVERIFIED
-    accs = {e.pairs[0]["accession_1"], e.pairs[0]["accession_2"]}
-    assert accs == {"Q3P", "NEW"}
+    assert {e.pairs[0]["accession_1"], e.pairs[0]["accession_2"]} == {"K1", "NEWA"}
     assert e.pairs[0]["ratio"] > 1.5
-    assert e.filed_dates == ["2025-11-01", "2026-11-13"]
+    assert e.filed_dates == ["2026-02-20", "2026-05-20"]
+    # The NI fixture is a sign reversal, so it carries the sign flag, not magnitude.
+    ni = [x for x in reg.entries() if x.tag == NI][0]
+    assert B.FLAG_SIGN in ni.kinds
+    assert {ni.pairs[0]["accession_1"], ni.pairs[0]["accession_2"]} == {"Q3P", "NEW"}
 
 
 def test_2_ttm_crossing_unresolved_basis_is_unknown():
@@ -113,25 +119,27 @@ def test_8_tiny_denominators_immaterial_rounding():
 
 def test_9_verified_restatement_complete_series_recomputes():
     rows = aloy_like()
-    # every NI leg re-reported on the restated basis
+    # EVERY NI leg re-reported on the restated basis, including the prior-YTD leg.
     rows += [row(NI, -44_261_160, "2025-01-01", "2025-12-31", "2026-11-20", "RK"),
              row(NI, -174_075_000, "2026-01-01", "2026-09-30", "2026-11-20", "RQ"),
+             row(NI, -29_531_000, "2025-01-01", "2025-09-30", "2026-11-20", "RP"),
              inst(ASSETS, 93_389_000, "2024-12-31", "2026-11-20", "RA0"),
              inst(ASSETS, 93_389_000, "2025-12-31", "2026-11-20", "RA1")]
     ver = {("1567900", NI, "2025-01-01", "2025-09-30"):
            dict(status=B.VERIFIED_RESTATEMENT, consistent_from="2026-11-20",
-                evidence="restated comparatives, accession RK"),
+                evidence="restated comparatives, accession RP/RK/RQ"),
            ("1567900", ASSETS, "", "2025-12-31"):
            dict(status=B.VERIFIED_RESTATEMENT, consistent_from="2026-11-20",
                 evidence="restated balance sheet, accession RA1")}
     out, _ = run(rows, verifications=ver)
     assert out["cfo_conversion"]["state"] != "UNKNOWN"
+    assert B.REASON_INCOMPLETE not in out["cfo_conversion"]["reasons"]
 
 
 def test_9b_verified_restatement_incomplete_series_still_blocked():
     ver = {("1567900", NI, "2025-01-01", "2025-09-30"):
            dict(status=B.VERIFIED_RESTATEMENT, consistent_from="2026-11-20",
-                evidence="only the prior leg restated")}
+                evidence="only the prior leg restated; annual and YTD not replaced")}
     out, _ = run(aloy_like(), verifications=ver)
     assert out["cfo_conversion"]["state"] == "UNKNOWN"
     assert B.REASON_INCOMPLETE in out["cfo_conversion"]["reasons"]
@@ -155,7 +163,7 @@ def test_11_unaffected_cfo_stays_available_when_ni_inconsistent():
 
 
 def test_12_historical_pit_before_newer_filing_unchanged():
-    rows = aloy_like()
+    rows = aloy_ni_only()                      # assets carry no discontinuity here
     early, reg = run(rows, asof="2026-10-31")
     base = Q.evaluate_tier1(FactSet(rows, "2026-10-31"), "ALOY")
     assert len(reg) == 0
