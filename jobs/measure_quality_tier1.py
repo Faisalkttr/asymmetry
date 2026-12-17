@@ -5,13 +5,18 @@ No thresholds changed, no scores, nothing written to the database.
 Self-checking: the job FAILS (exit 1) unless every factor row sums to the
 universe size and every reason block sums to its state count. NOT_APPLICABLE
 results are never counted inside UNKNOWN/PARTIAL reason blocks.
+
+PIT selection (17 Dec): rows are reduced through pit.select_asof, which applies
+form precedence (10-K/10-Q > 8-K > DEF 14A/other) before FactSet sees them, so a
+later proxy cannot displace an earlier periodic report. Quarantined rows are
+excluded at the SQL boundary.
 """
 import os, sys, csv, json
 from collections import Counter, defaultdict
 from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
-from asymx import store, storage_guard
+from asymx import store, storage_guard, pit
 from asymx.engines import quality_rules as Q
 from asymx.engines.survival_rules import FactSet
 
@@ -21,9 +26,6 @@ FACTORS = ["accruals", "cfo_conversion", "fcf_conversion", "operating_margin_cur
            "operating_margin_trend", "sbc_revenue", "sbc_cfo"]
 STATES = Q.STATES
 
-# Approval statuses as of the client's Step 3B final decisions, 17 Dec 2026.
-# PROVISIONAL_UNVALIDATED: research conventions, not calibrated probabilities;
-# no retrospective adjustment because a company lands badly.
 PROVISIONAL_PARAMETERS = [
     ("Near-zero NI floor (CFO/FCF ratio)", "1% of TTM revenue",
      "APPROVED 17 Dec Decision 2 · PROVISIONAL_UNVALIDATED"),
@@ -57,14 +59,10 @@ PROVISIONAL_PARAMETERS = [
 
 
 def primary_reason(r):
-    """ONE category per non-AVAILABLE result, so categories sum exactly to the
-    state count. NOT_APPLICABLE results are handled by their own bucket and
-    never leak into UNKNOWN/PARTIAL reasons."""
     if r["state"] == "AVAILABLE":
         return None
     if r["state"] == "NOT_APPLICABLE":
-        return "SPECIALIST_REIT_PENDING" if "SPECIALIST_REIT_PENDING" in r["flags"] \
-            else "not_applicable"
+        return "SPECIALIST_REIT_PENDING" if "SPECIALIST_REIT_PENDING" in r["flags"] else "not_applicable"
     x = r["reasons"][0] if r["reasons"] else (r["flags"][0] if r["flags"] else "unspecified")
     if "latest period ended" in x:
         return "stale: latest period older than 200 days"
@@ -111,7 +109,6 @@ def summarise(results):
 
 
 def self_check(results, counts, rt, n):
-    """Fail loudly if any invariant the client requires is broken."""
     problems = []
     for f in FACTORS:
         if sum(counts[f].values()) != n:
@@ -126,19 +123,21 @@ def self_check(results, counts, rt, n):
 def main():
     with store.conn(S.neon_dsn) as c:
         c.execute("SET TRANSACTION READ ONLY")
-        cos = c.execute("SELECT cik, ticker, sic FROM companies WHERE active "
-                        "ORDER BY ticker").fetchall()
+        cos = c.execute("SELECT cik, ticker, sic FROM companies WHERE active ORDER BY ticker").fetchall()
         raw = defaultdict(list)
         for r in c.execute("""SELECT cik, tag, unit, value, period_start, period_end,
-                                     accession, filed_at, dimension_key
-                              FROM facts_raw WHERE tag = ANY(%s) AND filed_at <= %s""",
+                                     accession, filed_at, dimension_key, form
+                              FROM facts_raw
+                              WHERE tag = ANY(%s) AND filed_at <= %s
+                                AND COALESCE(quarantined, FALSE) = FALSE""",
                            (TAGS, ASOF)):
             raw[r["cik"]].append(dict(r))
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
 
     results, diag = {}, []
     for co in cos:
-        f = FactSet(raw.get(co["cik"], []), ASOF)
+        selected, _ = pit.select_asof(raw.get(co["cik"], []), ASOF)
+        f = FactSet(list(selected.values()), ASOF)
         results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"])
         d = Q.ttm_diagnosis(f, Q.NI)
         if d:
@@ -153,8 +152,7 @@ def main():
     print(f"\n{'factor':<26}" + "".join(f"{s[:9]:>11}" for s in STATES) + f"{'sum':>6}")
     for f in FACTORS:
         row = counts[f]
-        print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES)
-              + f"{sum(row.values()):>6}")
+        print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES) + f"{sum(row.values()):>6}")
 
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
     for f in FACTORS:
@@ -166,8 +164,7 @@ def main():
             c = rt[f][st]
             if not c:
                 continue
-            print(f"  {f} {st} = {sum(c.values())}: "
-                  + "; ".join(f"{k} {v}" for k, v in c.most_common()))
+            print(f"  {f} {st} = {sum(c.values())}: " + "; ".join(f"{k} {v}" for k, v in c.most_common()))
 
     cc = [results[t]["cfo_conversion"] for t in results]
     nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE")
