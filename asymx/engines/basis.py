@@ -1,0 +1,205 @@
+"""TTM basis-consistency guard — policy quality-v1.1 (client approved 17 Dec 2026).
+
+A fact can be correctly reported, correctly stored and correctly retrieved, yet
+still be wrong for the calculation it is used in. This module detects same-period
+discontinuities across filings and blocks ONLY the calculations that depend on
+them (Safeguard 2, dependency graph). Unaffected factors keep their evidence.
+
+Safeguard 1  absolute-value ratio, explicit sign-reversal and zero-change handling,
+             materiality floor so rounding near zero is not a discontinuity.
+Safeguard 2  per-observation dependency resolution, never company-wide suppression.
+Safeguard 3  verification states; a conflict is never resolved by newest accession.
+
+PIT: only observations filed on or before the as-of date are considered. A later
+filing cannot retroactively invalidate an earlier evaluation.
+
+No new ingestion, no storage. Reads the same raw rows the engine already reads.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+POLICY_VERSION = "quality-v1.1"
+RATIO_THRESHOLD = Decimal("1.5")        # PROVISIONAL_UNVALIDATED (client approved)
+MATERIALITY_USD = Decimal("100000")     # PROPOSED — not yet client-approved, see note
+UNITS_SCANNED = ("USD",)                # Tier 1 consumes USD facts only
+
+UNVERIFIED = "UNVERIFIED_DISCONTINUITY"
+VERIFIED_RESTATEMENT = "VERIFIED_RESTATEMENT"
+VERIFIED_ENTITY_CHANGE = "VERIFIED_ENTITY_CHANGE"
+VERIFIED_TAGGING_ERROR = "VERIFIED_TAGGING_ERROR"
+VERIFIED_PRESENTATION_CHANGE = "VERIFIED_PRESENTATION_CHANGE"
+VERIFICATION_STATES = (UNVERIFIED, VERIFIED_RESTATEMENT, VERIFIED_ENTITY_CHANGE,
+                       VERIFIED_TAGGING_ERROR, VERIFIED_PRESENTATION_CHANGE)
+
+FLAG_CHANGE = "BASIS_CHANGE_SUSPECTED"
+FLAG_SIGN = "BASIS_SIGN_CHANGE"
+FLAG_ZERO = "BASIS_ZERO_CHANGE"
+
+REASON_TTM = "TTM_BASIS_MAY_DIFFER"
+REASON_ASSETS = "BASIS_MIXED_IN_AVERAGE"
+REASON_INCOMPLETE = "BASIS_REPLACEMENT_INCOMPLETE"
+REASON_BOUNDARY = "ENTITY_CHANGE_BOUNDARY_CROSSED"
+
+# Human-verified determinations, recorded as code with a regression test — the same
+# discipline as SPECIALIST_REIT_PENDING. No new table, no storage growth.
+# Key: (cik, tag, period_start, period_end). Value: dict with "status" and, per status:
+#   VERIFIED_RESTATEMENT      -> consistent_from: ISO filing date
+#   VERIFIED_ENTITY_CHANGE    -> boundary_filed_at: ISO filing date
+#   VERIFIED_TAGGING_ERROR    -> exclude_accessions: [accession, ...]
+#   VERIFIED_PRESENTATION_CHANGE -> exclude_accessions: [accession, ...]
+# Every entry must carry "evidence": accession(s) and the note that settled it.
+VERIFICATIONS: dict = {}
+
+
+def _dec(v):
+    return v if isinstance(v, Decimal) else Decimal(str(v))
+
+
+def _s(v):
+    return "" if v is None else str(v)[:10]
+
+
+def comparison_key(r):
+    """Client-mandated matching attributes. Dimension context must match, and only
+    undimensioned facts feed Tier 1, so dimensioned rows are out of scope entirely.
+    Same period_start and period_end implies the same fiscal-period interpretation."""
+    return (_s(r.get("cik")), _s(r.get("taxonomy")), _s(r.get("tag")),
+            _s(r.get("unit")), _s(r.get("period_start")), _s(r.get("period_end")),
+            _s(r.get("dimension_key")))
+
+
+def compare(v1, v2, materiality=MATERIALITY_USD):
+    """(kind, ratio) or (None, None). Safeguard 1 in one place."""
+    a, b = abs(_dec(v1)), abs(_dec(v2))
+    m1, m2 = a >= materiality, b >= materiality
+    if not m1 and not m2:
+        return None, None                      # immaterial rounding around zero
+    if m1 != m2:
+        return FLAG_ZERO, None                 # zero-to-material / material-to-zero
+    ratio = max(a, b) / min(a, b)
+    if _dec(v1) * _dec(v2) < 0:
+        return FLAG_SIGN, ratio                # material sign reversal always flags
+    if ratio >= RATIO_THRESHOLD:
+        return FLAG_CHANGE, ratio
+    return None, None
+
+
+@dataclass
+class Entry:
+    cik: str
+    tag: str
+    unit: str
+    period_start: str
+    period_end: str
+    dimension_key: str
+    kinds: list = field(default_factory=list)
+    pairs: list = field(default_factory=list)
+    filed_dates: list = field(default_factory=list)
+    status: str = UNVERIFIED
+    verification: dict = field(default_factory=dict)
+
+    def to_dict(self):
+        return dict(cik=self.cik, tag=self.tag, unit=self.unit,
+                    period_start=self.period_start, period_end=self.period_end,
+                    dimension_key=self.dimension_key, kinds=list(self.kinds),
+                    pairs=list(self.pairs), filed_dates=list(self.filed_dates),
+                    verification_status=self.status, verification=dict(self.verification))
+
+
+class BasisRegistry:
+    def __init__(self, entries):
+        self._e = {}
+        for e in entries:
+            self._e[(e.tag, e.unit, e.period_start, e.period_end)] = e
+
+    def __len__(self):
+        return len(self._e)
+
+    def entries(self):
+        return list(self._e.values())
+
+    def as_dict(self):
+        return [e.to_dict() for e in self.entries()]
+
+    def _get(self, tag, period_start, period_end, unit):
+        return self._e.get((_s(tag), _s(unit), _s(period_start), _s(period_end)))
+
+    def blocking(self, tag, period_start, period_end, unit="USD", filed_at=None):
+        """Reason code if THIS observation's basis is unresolved, else None.
+        Dependency resolution happens here, per observation — never company-wide."""
+        e = self._get(tag, period_start, period_end, unit)
+        if e is None:
+            return None
+        if e.status == VERIFIED_RESTATEMENT:
+            cf = _s(e.verification.get("consistent_from"))
+            if cf and filed_at is not None and _s(filed_at) >= cf:
+                return None                    # every leg on the restated basis
+            return REASON_INCOMPLETE
+        if e.status == VERIFIED_ENTITY_CHANGE:
+            return REASON_BOUNDARY
+        return REASON_TTM
+
+    def crosses_boundary(self, obs):
+        """Safeguard 3: a calculation may draw on ONE continuity segment only."""
+        for e in self._e.values():
+            if e.status != VERIFIED_ENTITY_CHANGE:
+                continue
+            b = _s(e.verification.get("boundary_filed_at"))
+            if not b:
+                continue
+            sides = {_s(o.filed_at) < b for o in obs
+                     if o is not None and _s(o.tag) == e.tag}
+            if len(sides) > 1:
+                return True
+        return False
+
+
+def scan(rows, asof, materiality=MATERIALITY_USD, verifications=None):
+    """Detect same-period discontinuities among observations visible at `asof`."""
+    ver = VERIFICATIONS if verifications is None else verifications
+    asof_s = _s(asof)
+    groups = {}
+    for r in rows:
+        if not r.get("filed_at") or _s(r["filed_at"]) > asof_s:
+            continue                            # PIT: later filings invisible
+        if _s(r.get("dimension_key")) != "":
+            continue                            # engine ignores dimensioned facts
+        if _s(r.get("unit")) not in UNITS_SCANNED:
+            continue
+        if r.get("value") is None:
+            continue
+        groups.setdefault(comparison_key(r), []).append(r)
+
+    entries = []
+    for key, obs in groups.items():
+        if len(obs) < 2:
+            continue
+        cik, taxonomy, tag, unit, ps, pe, dim = key
+        v = ver.get((cik, tag, ps, pe)) or {}
+        status = v.get("status", UNVERIFIED)
+        drop = set(v.get("exclude_accessions") or ()) if status in (
+            VERIFIED_TAGGING_ERROR, VERIFIED_PRESENTATION_CHANGE) else set()
+        usable = [r for r in obs if _s(r.get("accession")) not in drop]
+        if len(usable) < 2:
+            continue
+        kinds, pairs = set(), []
+        for i in range(len(usable)):
+            for j in range(i + 1, len(usable)):
+                a, b = usable[i], usable[j]
+                kind, ratio = compare(a["value"], b["value"], materiality)
+                if kind is None:
+                    continue
+                kinds.add(kind)
+                pairs.append(dict(
+                    value_1=float(_dec(a["value"])), value_2=float(_dec(b["value"])),
+                    accession_1=_s(a.get("accession")), accession_2=_s(b.get("accession")),
+                    filed_1=_s(a["filed_at"]), filed_2=_s(b["filed_at"]),
+                    ratio=float(ratio) if ratio is not None else None, kind=kind))
+        if not kinds:
+            continue
+        entries.append(Entry(cik=cik, tag=tag, unit=unit, period_start=ps, period_end=pe,
+                             dimension_key=dim, kinds=sorted(kinds), pairs=pairs[:6],
+                             filed_dates=sorted({_s(r["filed_at"]) for r in usable}),
+                             status=status, verification=dict(v)))
+    return BasisRegistry(entries)
