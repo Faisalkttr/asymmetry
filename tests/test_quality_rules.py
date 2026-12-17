@@ -335,12 +335,12 @@ def test_regression_8_all_seven_carry_provenance():
     for key, src in probes:
         ev = out[key]["evidence"][src]
         assert ev["accession"] and ev["filed_at"] and ev["period_end"], (key, src)
-    assert all(out[k]["policy_version"] == "quality-v1.0" for k in Q.TIER1_KEYS)
+    assert all(out[k]["policy_version"] == "quality-v1.1" for k in Q.TIER1_KEYS)
 
 
 def test_regression_9_policy_version_present_and_mismatch_detected():
     out = Q.evaluate_tier1(fs(base()))
-    assert out["formula_version"] == "quality-v1.0"
+    assert out["formula_version"] == "quality-v1.1"
     tampered = dict(out, policy_version="quality-v0.9")
     with pytest.raises(ValueError):
         Q.assert_same_policy(out, tampered)
