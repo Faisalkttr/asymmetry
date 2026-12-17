@@ -212,7 +212,7 @@ class FactSet:
                 sources[key] = src
             else:
                 flags.append("LIQUIDITY_MAY_BE_UNDERSTATED")
-        return total, flags, sources
+        return total, list(dict.fromkeys(flags)), sources
 
     def total_debt(self):
         """Non-overlapping hierarchy. Returns (total, complete, missing)."""

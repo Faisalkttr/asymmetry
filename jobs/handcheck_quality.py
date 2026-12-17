@@ -65,11 +65,29 @@ def ttm(rs, tag):
     return (float(a["value"]) + float(y["value"]) - float(p["value"]), [a, y, p]), "ok"
 
 
+CURRENT_MAX_AGE_DAYS = Q.CURRENT_MAX_AGE_DAYS
+
+
+def stale(res):
+    """Currency rule: a TTM whose latest leg ended more than 200 days before as-of is not current."""
+    if res is None:
+        return False
+    last = max(r["period_end"] for r in res[1])
+    return (date.fromisoformat(ASOF) - last).days > CURRENT_MAX_AGE_DAYS
+
+
 def show(tag, res, why, cik):
     if res is None:
         print(f"  {tag}: UNKNOWN ({why})")
         return None
     v, parts = res
+    if stale(res):
+        print(f"  {tag}: NOT CURRENT (latest leg ended {max(r['period_end'] for r in parts)}, older than "
+              f"{CURRENT_MAX_AGE_DAYS} days) -> treated as unavailable; value would be {v:,.0f}")
+        for r, lab in zip(parts, ("annual", "+ current YTD", "- prior YTD")):
+            print(f"      {lab:<14}{float(r['value']):>18,.0f}  {r['period_start']}..{r['period_end']}  "
+                  f"filed {r['filed_at']}  {r['accession']}  {edgar(cik, r['accession'])}")
+        return None
     print(f"  {tag}: TTM = {v:,.0f}  ({why})")
     for r, lab in zip(parts, ("annual", "+ current YTD", "- prior YTD")):
         print(f"      {lab:<14}{float(r['value']):>18,.0f}  {r['period_start']}..{r['period_end']}  "

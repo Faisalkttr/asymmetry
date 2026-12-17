@@ -193,7 +193,7 @@ def cash_conversion(fs, ticker=None):
     if ni is None or cfo is None:
         u = _unknown(r1 + r2 or ["net income or operating cash flow absent"])
         return {"cfo": u, "fcf": u}
-    cap, _, _ = _current_ttm(fs, CAPEX)
+    cap, cap_why, _ = _current_ttm(fs, CAPEX)
     rev, _ = _revenue_ttm(fs)
     reasons = []
     if not _aligned(ni, cfo):
@@ -218,7 +218,7 @@ def cash_conversion(fs, ticker=None):
 
     out = {"cfo": build(cfo.value, "cfo", {})}
     if cap is None:
-        out["fcf"] = _unknown(["PaymentsToAcquirePropertyPlantAndEquipment absent"], cfo=_src(cfo))
+        out["fcf"] = _unknown(cap_why or ["PaymentsToAcquirePropertyPlantAndEquipment absent"], cfo=_src(cfo))
     else:
         fcf_v = cfo.value - cap.value
         out["fcf"] = build(fcf_v, "fcf", dict(capex=_src(cap), fcf_value=fcf_v))

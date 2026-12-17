@@ -56,7 +56,8 @@ def ttm(rows, tag):
     rs = sorted([r for r in rows if r["tag"] == tag], key=lambda r: r["period_end"])
     if not rs:
         return None, f"{tag}: ABSENT -> UNKNOWN"
-    latest = rs[-1]
+    # two rows can end on the same date (discrete quarter and cumulative YTD): take the longer one
+    latest = max(rs, key=lambda r: (r["period_end"], dur(r) or 0))
     d = dur(latest)
     if d and 350 <= d <= 380:
         return latest["value"], f"{tag}: annual {latest['value']:,.0f} ({latest['period_end']})"
