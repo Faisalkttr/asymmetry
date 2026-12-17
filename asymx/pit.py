@@ -1,10 +1,16 @@
 """Immutable point-in-time fact selection. Pure selection, Decimal values.
-Continuity via duration classes; (fy, fp) is NOT sufficient for fresh-start entities."""
+Continuity via duration classes; (fy, fp) is NOT sufficient for fresh-start entities.
+
+Form precedence (17 Dec 2026): for the same economic key, a periodic report
+(10-K/10-Q family) outranks an 8-K, which outranks everything else — including
+DEF 14A proxies, whose pay-versus-performance tables re-tag NetIncomeLoss,
+sometimes at a different scale. A later proxy must never displace an earlier
+10-K. Within a tier, latest filing wins; amendments outrank originals in-tier.
+"""
 from datetime import date
 from decimal import Decimal
 
 ECONOMIC_KEY = ("taxonomy", "tag", "unit", "period_start", "period_end", "dimension_key")
-
 INSTANT_TAGS = frozenset({
     "CashAndCashEquivalentsAtCarryingValue", "LongTermDebtNoncurrent", "LongTermDebtCurrent",
     "DebtCurrent", "OperatingLeaseLiability", "AccountsReceivableNetCurrent", "InventoryNet",
@@ -14,9 +20,21 @@ INSTANT_TAGS = frozenset({
     "ContractWithCustomerLiabilityCurrent", "ContractWithCustomerLiabilityNoncurrent",
     "RevenueRemainingPerformanceObligation",
 })
-
 QUARTER = (75, 120)
 DUR_CLASSES = (QUARTER, (165, 210), (245, 295), (350, 380))
+
+TIER1_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A",
+                         "10-Q", "10-Q/A", "10-QT", "10-QT/A"})
+TIER2_FORMS = frozenset({"8-K", "8-K/A"})
+
+
+def form_tier(o):
+    f = str(o.get("form") or "").strip()
+    if f in TIER1_FORMS:
+        return 1
+    if f in TIER2_FORMS:
+        return 2
+    return 3
 
 
 def _dec(v):
@@ -65,12 +83,16 @@ def select_asof(observations, asof):
         candidates.setdefault(economic_key(o), []).append(o)
     selected, audit = {}, {}
     for k, group in candidates.items():
-        winner = sorted(group, key=_rank)[-1]
+        tmin = min(form_tier(o) for o in group)
+        pool = [o for o in group if form_tier(o) == tmin]
+        winner = max(pool, key=_rank)
         selected[k] = winner
         audit[k] = dict(candidates=len(group), superseded=len(group) - 1,
                         chosen_accession=winner.get("accession"),
                         chosen_filed_at=_s(winner.get("filed_at")),
-                        chosen_raw_fact_id=winner.get("raw_fact_id"))
+                        chosen_raw_fact_id=winner.get("raw_fact_id"),
+                        chosen_form=_s(winner.get("form")), chosen_tier=tmin,
+                        tiers_present=sorted({form_tier(o) for o in group}))
     return selected, dict(keys=audit, excluded=excluded,
                           available_observations=sum(len(g) for g in candidates.values()))
 
@@ -141,7 +163,6 @@ def filter_continuity(selected, seg_by_fy_fp):
 
 def merge_observations(cands):
     """Latest-filed observation per (period_start, period_end).
-
     Used to reconcile quarterly_revenue (derived, possibly stale) with raw PIT
     observations (possibly amended). On equal filing dates the raw observation wins,
     because the table is derived from it. Returns one row per period.
