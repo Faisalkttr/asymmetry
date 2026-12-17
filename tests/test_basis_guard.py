@@ -112,8 +112,9 @@ def test_7_zero_to_material_change():
 
 
 def test_8_tiny_denominators_immaterial_rounding():
-    assert B.compare(3_000, 0) == (None, None)
-    assert B.compare(-4_000, 2_000) == (None, None)
+    # compare() returns (kind, ratio, is_blocking)
+    assert B.compare(3_000, 0) == (None, None, False)
+    assert B.compare(-4_000, 2_000) == (None, None, False)
     assert B.compare(0, 500_000)[0] == B.FLAG_ZERO
 
 
