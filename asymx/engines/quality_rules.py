@@ -123,16 +123,18 @@ def reconcile_ic(ic_fin, ic_op):
 
 # ---- shared readers -------------------------------------------------------
 def _current_ttm(fs, tag):
+    """(obs, reasons, annual_only). Current = ends within CURRENT_MAX_AGE_DAYS of as-of."""
     o, why, parts = fs.ttm(tag)
     if o is None:
         return None, [f"{tag}: {why}"], False
     if fs.age(o) > CURRENT_MAX_AGE_DAYS:
-        return None, [f"{tag}: latest period ended {o.period_end}, older than "
-                      f"{CURRENT_MAX_AGE_DAYS} days"], False
+        return None, [f"{tag}: latest period ended {o.period_end}, older than {CURRENT_MAX_AGE_DAYS} days"], False
     return o, [], len(parts) == 1
 
 
 def ttm_diagnosis(fs, tag):
+    """Why a TTM could not be built: the annual and current-YTD legs found and every duration
+    fact for the tag, so a human can see what the prior-year leg should have matched."""
     o, why, parts = fs.ttm(tag)
     if why != "prior_ytd_missing":
         return None
@@ -156,6 +158,7 @@ def _revenue_ttm(fs):
 
 
 def _aligned(*obs):
+    """Same period and same filing."""
     return len({(o.period_end, o.accession) for o in obs}) == 1
 
 
@@ -167,11 +170,13 @@ def _instant_on(fs, tag, period_end):
 
 
 def _annual(fs, tag):
+    """{period_end: obs} of full-year duration facts."""
     return {o.period_end: o for o in fs._cand(tag, "USD")
             if o.period_start and o.days() and ANNUAL[0] <= o.days() <= ANNUAL[1]}
 
 
 def _annual_revenue(fs):
+    """{period_end: (obs, tag)}; one concept per period, first present in REV_TAGS order."""
     out = {}
     for tag in REV_TAGS:
         for pe, o in _annual(fs, tag).items():
@@ -186,19 +191,14 @@ def _paired_status(reasons, flags, annual_only):
 
 
 # ---- basis dependency resolution (quality-v1.1) ---------------------------
-def _ttm_legs(fs, tags):
-    legs = []
-    for tag in tags:
-        o, why, parts = fs.ttm(tag)
-        legs.extend(parts if parts else ([o] if o is not None else []))
-    return legs
-
-
 def _basis_block(fs, reg, tags):
     """Reasons why a TTM-based calculation may not be computed. Per-leg, not per-company."""
     if reg is None or len(reg) == 0:
         return []
-    legs = _ttm_legs(fs, tags)
+    legs = []
+    for tag in tags:
+        o, why, parts = fs.ttm(tag)
+        legs.extend(parts if parts else ([o] if o is not None else []))
     out = []
     for o in legs:
         r = reg.blocking(o.tag, o.period_start, o.period_end, o.unit, o.filed_at)
@@ -234,7 +234,7 @@ def accruals(fs, basis=None):
     ev = dict(ni=_src(ni), cfo=_src(cfo))
     if not got:
         return _unknown(["total assets absent at fiscal-year-ends"], **ev)
-    blocked = _basis_block(fs, basis, [NI]) + _assets_basis(basis, got)
+    blocked = _basis_block(fs, basis, [NI, OCF]) + _assets_basis(basis, got)
     if blocked:
         return _unknown(blocked, **ev)
     reasons, flags = [], []
@@ -316,13 +316,12 @@ def cash_conversion(fs, ticker=None, basis=None):
 
     out = {"cfo": _unknown(ni_blocked, **ev) if ni_blocked else build(cfo.value, {})}
     if cap is None:
-        out["fcf"] = _unknown(cap_why or ["PaymentsToAcquirePropertyPlantAndEquipment absent"],
-                              cfo=_src(cfo))
+        out["fcf"] = _unknown(cap_why or ["PaymentsToAcquirePropertyPlantAndEquipment absent"], cfo=_src(cfo))
     elif ni_blocked:
         out["fcf"] = _unknown(ni_blocked, **ev)
     else:
         fcf_v = cfo.value - cap.value
-        f = build(fcf_v, dict(capex=_src(cap), fcf_value=_num(fcf_v)))
+        f = build(fcf_v, dict(capex=_src(cap), fcf_value=fcf_v))
         if not _aligned(ni, cap):
             f.reasons.append("capex not the same period and filing")
             f.state = "PARTIAL"
@@ -347,10 +346,9 @@ def operating_margin(fs, asof_years=3, basis=None):
     if not _aligned(ebit, rev):
         reasons.append("ratio legs not from same filing")
     cur_level = ebit.value / rev.value
-    cur_flags = (["UNUSUAL_MARGIN_LEVEL"]
-                 if abs(cur_level) > Decimal(str(UNUSUAL_MARGIN_LEVEL_ABS)) else [])
-    cur = QState(_paired_status(reasons, list(cur_flags), a1 or a2), _num(cur_level),
-                 raw_value=_num(cur_level), calculation_valid=True,
+    cur_flags = (["UNUSUAL_MARGIN_LEVEL"] if abs(cur_level) > Decimal(str(UNUSUAL_MARGIN_LEVEL_ABS)) else [])
+    cur_state = _paired_status(reasons, list(cur_flags), a1 or a2)
+    cur = QState(cur_state, _num(cur_level), raw_value=_num(cur_level), calculation_valid=True,
                  flags=cur_flags, reasons=reasons,
                  evidence=dict(ebit=_src(ebit), revenue=_src(rev)))
     ann_e, ann_r = _annual(fs, EBIT), _annual_revenue(fs)
@@ -447,12 +445,13 @@ def sbc_burden(fs, ticker=None, basis=None):
             out["cfo"] = QState("PARTIAL", None, raw_value=raw, calculation_valid=raw is not None,
                                 flags=flags, reasons=rs, evidence=ev)
         elif rev is None or rev.value <= 0:
+            # near-zero test cannot be run without revenue: compute, but restricted
             v = sbc.value / cfo.value
             band = ("HIGH" if v > Decimal(str(SBC_CFO_HIGH))
                     else "WATCH" if v > Decimal(str(SBC_CFO_WATCH)) else "NONE")
-            out["cfo"] = QState("PARTIAL", _num(v), raw_value=_num(v), calculation_valid=True,
-                                band=band, reasons=["revenue absent: near-zero CFO test skipped"],
-                                evidence=ev)
+            out["cfo"] = QState("PARTIAL", _num(v), band=band,
+                                reasons=["revenue absent: near-zero CFO test skipped"],
+                                evidence=dict(sbc=_src(sbc), cfo=_src(cfo)))
         else:
             rs = []
             if not _aligned(sbc, cfo):
@@ -462,18 +461,18 @@ def sbc_burden(fs, ticker=None, basis=None):
                     else "WATCH" if v > Decimal(str(SBC_CFO_WATCH)) else "NONE")
             out["cfo"] = QState(_paired_status(rs, [], a1 or a3), _num(v),
                                 raw_value=_num(v), calculation_valid=True, band=band,
-                                reasons=rs, evidence=ev)
+                                reasons=rs, evidence=dict(sbc=_src(sbc), cfo=_src(cfo)))
     return out
 
 
 def evaluate_tier1(fs, ticker=None, basis=None):
-    """All Tier 1 factors as plain dicts. `basis` is a BasisRegistry from
-    basis.scan(raw_rows, asof); production callers must pass it."""
+    """All Tier 1 factors for one company as plain dicts (JSON-serialisable)."""
     if ticker in SPECIALIST_REIT_PENDING:
         na = lambda: QState("NOT_APPLICABLE", flags=["SPECIALIST_REIT_PENDING"],
                             reasons=["SPECIALIST_REIT_PENDING"]).to_dict()
         return {"formula_version": FORMULA_VERSION, "asof": fs.asof,
-                "specialist_status": "SPECIALIST_REIT_PENDING", "evidence_coverage": None,
+                "specialist_status": "SPECIALIST_REIT_PENDING",
+                "evidence_coverage": None,
                 "basis_discontinuities": len(basis) if basis is not None else 0,
                 **{k: na() for k in TIER1_KEYS}}
     cc = cash_conversion(fs, ticker, basis)
