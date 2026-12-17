@@ -19,6 +19,46 @@ FACTORS = ["accruals", "cfo_conversion", "fcf_conversion", "operating_margin_cur
 STATES = Q.STATES
 
 
+PROVISIONAL_PARAMETERS = [
+    ("|NI| near-zero floor for the CFO/FCF ratio", "1% of TTM revenue", "in the proposal, not approved as a number"),
+    ("CFO near-zero floor for SBC/CFO", "1% of TTM revenue", "implementation choice, not approved"),
+    ("Accrual review flags", "> +10% / < -10% of average assets", "directional rule approved; thresholds provisional"),
+    ("CFO / FCF conversion bands", "> 1.0 strong, 0.7-1.0 adequate, < 0.7 weak", "provisional"),
+    ("SBC/revenue bands", "> 10% WATCH, > 20% HIGH", "provisional"),
+    ("SBC/CFO bands", "> 20% WATCH, > 50% HIGH", "provisional"),
+    ("Margin direction (3y)", "+/-200 bps", "provisional"),
+    ("Currency window", "200 days", "provisional"),
+    ("Still unset from the last review", "IC de-minimis, CFO meaningfulness floor, reconciliation materiality", "open"),
+]
+
+
+def primary_reason(r):
+    """ONE category per non-AVAILABLE result: the first recorded reason (or flag), so the
+    categories of a factor sum exactly to its UNKNOWN and PARTIAL counts."""
+    if r["state"] == "AVAILABLE":
+        return None
+    x = r["reasons"][0] if r["reasons"] else (r["flags"][0] if r["flags"] else "unspecified")
+    if "latest period ended" in x:
+        return "stale: latest period older than 200 days"
+    if x.endswith("no_annual"):
+        return "no annual figure: " + x.split(":")[0]
+    if x.endswith("prior_ytd_missing"):
+        return "prior-year leg missing: " + x.split(":")[0]
+    return x[:70]
+
+
+def reason_table(results):
+    out = {}
+    for f in FACTORS:
+        t = {"UNKNOWN": Counter(), "PARTIAL": Counter()}
+        for tk in results:
+            r = results[tk][f]
+            if r["state"] in t:
+                t[r["state"]][primary_reason(r)] += 1
+        out[f] = t
+    return out
+
+
 def summarise(results):
     """results: {ticker: evaluate_tier1 dict}. Returns counts, reasons, flags, bands, examples."""
     counts = {f: Counter() for f in FACTORS}
@@ -68,11 +108,37 @@ def main():
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
     for f in FACTORS:
         print(f"  {f}: " + "; ".join(f"{k} ({n})" for k, n in reasons[f].most_common(5)))
+    print("\n=== REASON RECONCILIATION (one primary reason per company; each block sums to its count) ===")
+    rt = reason_table(results)
+    for f in FACTORS:
+        for st in ("UNKNOWN", "PARTIAL"):
+            c = rt[f][st]
+            if not c:
+                continue
+            print(f"  {f} {st} = {sum(c.values())}: " + "; ".join(f"{k} {n}" for k, n in c.most_common()))
+    cc = [results[t]["cfo_conversion"] for t in results]
+    nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE")
+    near = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_UNDER_1PCT_OF_REVENUE")
+    print(f"\n=== CFO CONVERSION SUPPRESSION SPLIT ===")
+    print(f"  NI <= 0 (rule-mandated, no decision needed): {nonpos}")
+    print(f"  0 < |NI| < 1% of revenue (rests on the UNAPPROVED 1% floor): {near}")
+    av = [results[t]["accruals"]["value"] for t in results if results[t]["accruals"]["value"] is not None]
+    print("\n=== ACCRUAL FLAG SENSITIVITY (scored companies: %d) ===" % len(av))
+    for lo in (-0.10, -0.15, -0.20):
+        print(f"  value < {lo:+.2f}: {sum(1 for v in av if v < lo)}")
+    for hi in (0.10, 0.20):
+        print(f"  value > {hi:+.2f}: {sum(1 for v in av if v > hi)}")
+    tr = [results[t]["operating_margin_trend"] for t in results if results[t]["operating_margin_trend"]["state"] != "UNKNOWN"]
+    neg = sum(1 for r in tr if r["evidence"].get("both_periods_negative"))
+    print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} · both periods negative (loss-making at both ends): {neg}")
+    print("\n=== PROVISIONAL PARAMETERS (every band and flag count below is PROVISIONAL, thresholds not frozen) ===")
+    for name, val, status in PROVISIONAL_PARAMETERS:
+        print(f"  {name}: {val} [{status}]")
     print("\n=== FLAGS ===")
     for f in FACTORS:
         if flags[f]:
             print(f"  {f}: " + ", ".join(f"{k} {n}" for k, n in flags[f].most_common()))
-    print("\n=== BANDS (AVAILABLE + PARTIAL with a value) ===")
+    print("\n=== BANDS (AVAILABLE + PARTIAL with a value) · PROVISIONAL ===")
     for f in FACTORS:
         if bands[f]:
             print(f"  {f}: " + ", ".join(f"{k} {n}" for k, n in bands[f].most_common()))
@@ -82,8 +148,8 @@ def main():
     print(f"\n=== NET INCOME 'prior_ytd_missing' DIAGNOSIS ({len(diag)} companies; first 12) ===")
     for tk, d in diag[:12]:
         print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · prior-year durations seen: {d['prior_year_durations']}")
-    print("\n=== REIT CANDIDATES (unconfirmed; not routed) ===")
-    for tk in Q.REIT_CANDIDATES_UNCONFIRMED:
+    print("\n=== CONFIRMED REITs (routed to SPECIALIST_REIT_PENDING) ===")
+    for tk in sorted(Q.SPECIALIST_REIT_PENDING):
         if tk in results:
             print(f"  {tk}: " + ", ".join(f"{f}={results[tk][f]['state']}" for f in FACTORS))
     with open("quality_tier1_by_company.csv", "w", newline="") as fh:

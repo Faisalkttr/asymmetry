@@ -152,13 +152,16 @@ class FactSet:
                     r.get("accession"), str(r["filed_at"]))
             k = (o.tag, o.unit, str(o.period_start), o.period_end)
             cur = best.get(k)
-            if cur is None or (o.filed_at, o.accession) > (cur.filed_at, cur.accession):
+            # latest filing wins; same filing and same period with different values is resolved by
+            # value, never by arrival order (shuffle-invariant)
+            if cur is None or (o.filed_at, str(o.accession), str(o.value)) > (cur.filed_at, str(cur.accession), str(cur.value)):
                 best[k] = o
         self._obs = list(best.values())
 
     def _cand(self, tag, unit=None):
         out = [o for o in self._obs if o.tag == tag and (unit is None or o.unit == unit)]
-        return sorted(out, key=lambda o: o.period_end)
+        # full key, so the result never depends on the order rows arrived in
+        return sorted(out, key=lambda o: (o.period_end, str(o.period_start), o.unit, o.filed_at, str(o.accession)))
 
     def instant(self, tag, unit=None):
         """Latest instant observation. unit=None accepts any unit (callers
@@ -193,6 +196,11 @@ class FactSet:
         prior = [o for o in obs if o.days() and o.period_end < a.period_end
                  and abs((_d(o.period_start) - _d(a.period_start)).days) <= YTD_START_TOLERANCE_DAYS
                  and abs(o.days() - y.days()) <= YTD_LENGTH_TOLERANCE_DAYS]
+        # A candidate shadowed by a longer period that ends the same day and starts earlier is a
+        # successor stub (the pit.py SUCCESSOR_STUB_SUSPECTED pattern), never a prior-year leg.
+        prior = [o for o in prior if not any(
+            q.period_end == o.period_end and q.period_start and q.period_start < o.period_start
+            and q.days() > o.days() for q in obs)]
         if not prior:
             return None, "prior_ytd_missing", [a, y]
         p = min(prior, key=lambda o: (abs((_d(o.period_start) - _d(a.period_start)).days)

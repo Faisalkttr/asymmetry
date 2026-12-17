@@ -228,3 +228,81 @@ def test_ttm_diagnosis_reports_what_it_found():
     d = Q.ttm_diagnosis(FactSet(rows, "2026-12-15"), Q.NI)
     assert d["annual"][1] == "2025-12-31" and d["ytd"][1] == "2026-09-30"
     assert Q.ttm_diagnosis(FactSet(base(), "2026-12-15"), Q.NI) is None
+
+
+# ---- determinism and stub safety (dev review, 17 Dec) ----
+def _messy_company():
+    """Quarter and YTD sharing end dates, amended duplicates, 53-week-style drift, instants."""
+    rows = base()
+    rows += _ni_rows(False)                                           # NI with discrete quarters
+    rows += [dur(Q.EBIT, 40, "2026-07-01", "2026-09-30", "2026-11-01", "Q3"),            # discrete quarter
+             dur(Q.EBIT, 40, "2026-07-01", "2026-09-30", "2026-11-05", "Q3A"),            # amendment, later
+             dur(Q.NI, 71, "2026-01-01", "2026-09-30", "2026-11-05", "Q3A")]              # amended YTD
+    return rows
+
+
+def test_shuffle_invariance_byte_identical_output():
+    import random
+    rows = _messy_company()
+    ref = json.dumps(Q.evaluate_tier1(FactSet(rows, ASOF), "T"), sort_keys=True, default=str)
+    from asymx.engines import survival_rules as R
+    ref_s = json.dumps(R.interest_coverage(FactSet(rows, ASOF)).to_dict(), sort_keys=True, default=str)
+    rng = random.Random(17)
+    for _ in range(40):
+        shuffled = rows[:]
+        rng.shuffle(shuffled)
+        assert json.dumps(Q.evaluate_tier1(FactSet(shuffled, ASOF), "T"), sort_keys=True, default=str) == ref
+        assert json.dumps(R.interest_coverage(FactSet(shuffled, ASOF)).to_dict(), sort_keys=True, default=str) == ref_s
+
+
+def test_predecessor_successor_stub_pair_does_not_bridge():
+    # fresh-start boundary: predecessor Jan 1-Mar 15, successor Mar 16-Sep 30 (199 days): neither is a prior YTD
+    rows = [dur(Q.NI, 100, "2025-01-01", "2025-12-31", "2026-02-20", "K"),
+            dur(Q.NI, 70, "2026-01-01", "2026-09-30", "2026-11-01", "Q3"),
+            dur(Q.NI, 10, "2025-01-01", "2025-03-15", "2025-11-01", "PRE"),
+            dur(Q.NI, 50, "2025-03-16", "2025-09-30", "2025-11-01", "SUCC")]
+    o, why, _ = FactSet(rows, "2026-12-15").ttm(Q.NI)
+    assert o is None and why == "prior_ytd_missing"
+
+
+def test_stub_shadowed_by_full_period_is_never_the_prior_leg():
+    full = dur(Q.NI, 60, "2025-01-01", "2025-09-30", "2025-11-01", "FULL")       # 273 days
+    stub = dur(Q.NI, 59, "2025-01-05", "2025-09-30", "2025-11-01", "STUB")       # 269 days, starts later
+    rows = [dur(Q.NI, 100, "2025-01-01", "2025-12-31", "2026-02-20", "K"),
+            dur(Q.NI, 70, "2026-01-01", "2026-09-30", "2026-11-01", "Q3")]
+    o, why, parts = FactSet(rows + [stub, full], "2026-12-15").ttm(Q.NI)
+    assert why is None and parts[2].accession == "FULL" and float(o.value) == 110.0
+    # stub alone is not shadowed by anything, so ordinary 52/53-week tolerance applies
+    o2, why2, parts2 = FactSet(rows + [stub], "2026-12-15").ttm(Q.NI)
+    assert why2 is None and parts2[2].accession == "STUB"
+
+
+def test_margin_levels_and_both_periods_negative():
+    cur = ttm(Q.EBIT, -50, -37.5, -37.5) + ttm(Q.REV_TAGS[0], 1000, 750, 750)
+    t = Q.operating_margin(fs(margin_rows([-0.19, -0.28, -0.12]) + cur))["trend"]
+    assert t.band == "IMPROVING"
+    assert t.evidence["both_periods_negative"] is True
+    # window = last three annual points: 2023, 2024 and 2025 (the TTM rows carry the 2025 annual)
+    assert abs(t.evidence["level_prior"] + 0.28) < 1e-9 and abs(t.evidence["level_current"] + 0.05) < 1e-9
+
+
+def test_conversion_suppression_cause_is_recorded():
+    a = Q.cash_conversion(fs(base(ni=-40, cfo=120)))["cfo"]
+    assert a.evidence["suppression_cause"] == "NI_NON_POSITIVE"
+    b = Q.cash_conversion(fs(base(ni=5, cfo=200, rev=1000)))["cfo"]
+    assert b.evidence["suppression_cause"] == "NI_UNDER_1PCT_OF_REVENUE"
+    assert Q.cash_conversion(fs(base()))["cfo"].evidence["suppression_cause"] is None
+
+
+def test_reason_table_sums_to_state_counts():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "mq2", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jobs", "measure_quality_tier1.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    res = {"A": Q.evaluate_tier1(fs(base())), "B": Q.evaluate_tier1(fs([])),
+           "C": Q.evaluate_tier1(fs([r for r in base() if r["tag"] != Q.SBC]))}
+    counts = m.summarise(res)[0]
+    rt = m.reason_table(res)
+    for f in m.FACTORS:
+        for st in ("UNKNOWN", "PARTIAL"):
+            assert sum(rt[f][st].values()) == counts[f][st], (f, st)

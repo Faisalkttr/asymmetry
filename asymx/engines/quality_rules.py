@@ -70,8 +70,13 @@ ROIC_BANDS = (0.15, 0.08)
 
 # Confirmed REITs only (SEC filing / tax-status evidence). INVH, TRNO, GTY are candidates
 # awaiting confirmation and are deliberately NOT in the routing set.
-SPECIALIST_REIT_PENDING: frozenset = frozenset()
-REIT_CANDIDATES_UNCONFIRMED = ("INVH", "TRNO", "GTY")
+# Confirmed from each issuer's own 10-K tax-status text (17 Dec 2026):
+#   INVH "We have elected to qualify as a REIT" (10-K FY2025, REIT Qualification)
+#   TRNO "We elected to be taxed as a REIT ... taxable year ended 31 Dec 2010"
+#   GTY  "we elected to be treated as a REIT ... beginning January 1, 2001"
+# Routed by filing-based confirmation, never by name keywords.
+SPECIALIST_REIT_PENDING: frozenset = frozenset({"INVH", "TRNO", "GTY"})
+REIT_CANDIDATES_UNCONFIRMED = ()
 
 
 @dataclass
@@ -212,9 +217,13 @@ def cash_conversion(fs, ticker=None):
     reasons = []
     if not _aligned(ni, cfo):
         reasons.append("NI and CFO not the same period and filing")
-    ev = dict(ni=_src(ni), cfo=_src(cfo), cfo_value=cfo.value,
+    ev = dict(ni=_src(ni), cfo=_src(cfo), cfo_value=cfo.value, ni_value=ni.value,
               revenue_value=rev.value if rev else None)
-    suppressed = ni.value <= 0 or (rev is not None and abs(ni.value) < rev.value * Decimal(str(NEAR_ZERO_FRACTION)))
+    nonpos = ni.value <= 0
+    near = (not nonpos) and rev is not None and abs(ni.value) < rev.value * Decimal(str(NEAR_ZERO_FRACTION))
+    suppressed = nonpos or near
+    # rule-mandated (NI <= 0) vs resting on the provisional 1%-of-revenue parameter
+    ev["suppression_cause"] = "NI_NON_POSITIVE" if nonpos else "NI_UNDER_1PCT_OF_REVENUE" if near else None
     if rev is None and ni.value > 0:
         reasons.append("revenue absent: near-zero earnings test skipped")
 
@@ -279,6 +288,8 @@ def operating_margin(fs, asof_years=3):
     state = "PARTIAL" if (flags or why) else "AVAILABLE"
     trend = QState(state, _num(Decimal(bps)), band=band, flags=flags, reasons=why,
                    evidence=dict(periods=pts, margins=[_num(x) for x in m],
+                                 level_prior=_num(first), level_current=_num(last),
+                                 both_periods_negative=bool(first < 0 and last < 0),
                                  up_steps=sum(1 for s in steps if s > 0), steps=len(steps),
                                  durability_points=len(pts) >= MIN_DURABILITY_POINTS))
     return {"current": cur, "trend": trend}
