@@ -120,10 +120,12 @@ def ttm_diagnosis(fs, tag):
     if why != "prior_ytd_missing":
         return None
     a, y = parts[0], parts[1]
-    others = sorted({(x.period_start, x.period_end, x.days()) for x in fs._cand(tag, "USD")
-                     if x.period_start and x.period_end < a.period_end and x.period_end >= str(int(a.period_end[:4]) - 1)},
+    floor = str(int(str(a.period_end)[:4]) - 1)
+    others = sorted({(str(x.period_start), str(x.period_end), x.days()) for x in fs._cand(tag, "USD")
+                     if x.period_start and str(x.period_end) < str(a.period_end) and str(x.period_end) >= floor},
                     key=lambda t: t[1])
-    return dict(annual=(a.period_start, a.period_end, a.days()), ytd=(y.period_start, y.period_end, y.days()),
+    return dict(annual=(str(a.period_start), str(a.period_end), a.days()),
+                ytd=(str(y.period_start), str(y.period_end), y.days()),
                 prior_year_durations=[(s, e, d) for s, e, d in others if 60 <= (d or 0) <= 300][:8])
 
 

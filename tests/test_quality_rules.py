@@ -306,3 +306,15 @@ def test_reason_table_sums_to_state_counts():
     for f in m.FACTORS:
         for st in ("UNKNOWN", "PARTIAL"):
             assert sum(rt[f][st].values()) == counts[f][st], (f, st)
+
+
+def test_ttm_diagnosis_handles_date_objects():
+    import datetime as dt
+    rows = [dur(Q.NI, 100, "2025-01-01", "2025-12-31", "2026-02-20", "K"),
+            dur(Q.NI, 70, "2026-01-01", "2026-09-30", "2026-11-01", "Q3")]
+    for r in rows:
+        for k in ("period_start", "period_end", "filed_at"):
+            if isinstance(r.get(k), str):
+                r[k] = dt.date.fromisoformat(r[k])
+    d = Q.ttm_diagnosis(FactSet(rows, dt.date(2026, 12, 15)), Q.NI)
+    assert d["annual"][1] == "2025-12-31" and d["prior_year_durations"] == []
