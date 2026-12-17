@@ -47,8 +47,8 @@ def aloy_like():
     return aloy_ni_only() + [inst(ASSETS, 93_389_000, "2025-12-31", "2026-05-20", "NEWA")]
 
 
-def run(rows, asof=ASOF, ticker="ALOY", verifications=None):
-    reg = B.scan(rows, asof, verifications=verifications)
+def run(rows, asof=ASOF, ticker="ALOY", scales=None, verifications=None):
+    reg = B.scan(rows, asof, scales=scales, verifications=verifications)
     return Q.evaluate_tier1(FactSet(rows, asof), ticker, basis=reg), reg
 
 
@@ -112,9 +112,15 @@ def test_7_zero_to_material_change():
 
 
 def test_8_tiny_denominators_immaterial_rounding():
-    # compare() returns (kind, ratio, is_blocking)
+    # compare() returns (kind, ratio, is_blocking).
+    # Decision A: ratio >= 1.5x but below materiality is a WARNING and must not block.
     assert B.compare(3_000, 0) == (None, None, False)
-    assert B.compare(-4_000, 2_000) == (None, None, False)
+
+    kind, ratio, blocking = B.compare(-4_000, 2_000)
+    assert kind == B.FLAG_WARNING_SUB_MATERIAL
+    assert ratio == 2
+    assert blocking is False
+
     assert B.compare(0, 500_000)[0] == B.FLAG_ZERO
 
 
