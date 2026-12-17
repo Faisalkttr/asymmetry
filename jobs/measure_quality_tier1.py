@@ -1,7 +1,10 @@
-"""Tier 1 coverage through the REAL engine (READ-ONLY). Replaces the proxy coverage job for the
-client numbers: every state below is what quality_rules.evaluate_tier1 returns for a company
-as of today, point-in-time. No thresholds changed, no scores, nothing written to the database.
-Also prints flag counts, band distributions and named examples of each state.
+"""Tier 1 coverage through the REAL engine (READ-ONLY). Every state below is what
+quality_rules.evaluate_tier1 returns for a company as of today, point-in-time.
+No thresholds changed, no scores, nothing written to the database.
+
+Self-checking: the job FAILS (exit 1) unless every factor row sums to the
+universe size and every reason block sums to its state count. NOT_APPLICABLE
+results are never counted inside UNKNOWN/PARTIAL reason blocks.
 """
 import os, sys, csv, json
 from collections import Counter, defaultdict
@@ -18,39 +21,64 @@ FACTORS = ["accruals", "cfo_conversion", "fcf_conversion", "operating_margin_cur
            "operating_margin_trend", "sbc_revenue", "sbc_cfo"]
 STATES = Q.STATES
 
-
+# Approval statuses as of the client's Step 3B final decisions, 17 Dec 2026.
+# PROVISIONAL_UNVALIDATED: research conventions, not calibrated probabilities;
+# no retrospective adjustment because a company lands badly.
 PROVISIONAL_PARAMETERS = [
-    ("|NI| near-zero floor for the CFO/FCF ratio", "1% of TTM revenue", "in the proposal, not approved as a number"),
-    ("CFO near-zero floor for SBC/CFO", "1% of TTM revenue", "implementation choice, not approved"),
-    ("Accrual review flags", "> +10% / < -10% of average assets", "directional rule approved; thresholds provisional"),
-    ("CFO / FCF conversion bands", "> 1.0 strong, 0.7-1.0 adequate, < 0.7 weak", "provisional"),
-    ("SBC/revenue bands", "> 10% WATCH, > 20% HIGH", "provisional"),
-    ("SBC/CFO bands", "> 20% WATCH, > 50% HIGH", "provisional"),
-    ("Margin direction (3y)", "+/-200 bps", "provisional"),
-    ("Currency window", "200 days", "provisional"),
-    ("Still unset from the last review", "IC de-minimis, CFO meaningfulness floor, reconciliation materiality", "open"),
+    ("Near-zero NI floor (CFO/FCF ratio)", "1% of TTM revenue",
+     "APPROVED 17 Dec Decision 2 · PROVISIONAL_UNVALIDATED"),
+    ("Near-zero CFO floor (SBC/CFO)", "1% of TTM revenue",
+     "APPROVED 17 Dec Decision 2 · PROVISIONAL_UNVALIDATED"),
+    ("CFO meaningfulness absolute floor", "$1,000,000",
+     "APPROVED 17 Dec Decision 3 · PROVISIONAL_UNVALIDATED"),
+    ("Invested-capital de-minimis (Tier 2/3)", "$10,000,000",
+     "APPROVED 17 Dec Decision 3 · PROVISIONAL_UNVALIDATED"),
+    ("IC reconciliation materiality (Tier 2/3)", "20% of financing-side IC",
+     "APPROVED 17 Dec Decision 3 · PROVISIONAL_UNVALIDATED"),
+    ("Accrual review flags", "> +10% / < -10% of average assets",
+     "APPROVED 17 Dec Decision 1 (directional rule)"),
+    ("Accrual implausible-magnitude guard", "|accruals| > 100% of average assets",
+     "APPROVED 17 Dec Decision 1"),
+    ("Margin-trend magnitude guard", "+/-100,000 bps",
+     "APPROVED 17 Dec Decision 1"),
+    ("CFO / FCF conversion bands", "> 1.0 strong, 0.7-1.0 adequate, < 0.7 weak",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("SBC/revenue bands", "> 10% WATCH, > 20% HIGH",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("SBC/CFO bands", "> 20% WATCH, > 50% HIGH",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Margin direction (3y)", "+/-200 bps",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Currency window", "200 days",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Minimum trend history", "3 aligned annual observations",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
 ]
 
 
 def primary_reason(r):
-    """ONE category per non-AVAILABLE result: the first recorded reason (or flag), so the
-    categories of a factor sum exactly to its UNKNOWN and PARTIAL counts."""
+    """ONE category per non-AVAILABLE result, so categories sum exactly to the
+    state count. NOT_APPLICABLE results are handled by their own bucket and
+    never leak into UNKNOWN/PARTIAL reasons."""
     if r["state"] == "AVAILABLE":
         return None
+    if r["state"] == "NOT_APPLICABLE":
+        return "SPECIALIST_REIT_PENDING" if "SPECIALIST_REIT_PENDING" in r["flags"] \
+            else "not_applicable"
     x = r["reasons"][0] if r["reasons"] else (r["flags"][0] if r["flags"] else "unspecified")
     if "latest period ended" in x:
         return "stale: latest period older than 200 days"
     if x.endswith("no_annual"):
-        return "no annual figure: " + x.split(":")[0]
+        return "no annual figure: " + x.split(": ")[0]
     if x.endswith("prior_ytd_missing"):
-        return "prior-year leg missing: " + x.split(":")[0]
+        return "prior-year leg missing: " + x.split(": ")[0]
     return x[:70]
 
 
 def reason_table(results):
     out = {}
     for f in FACTORS:
-        t = {"UNKNOWN": Counter(), "PARTIAL": Counter()}
+        t = {s: Counter() for s in ("UNKNOWN", "PARTIAL", "NOT_APPLICABLE")}
         for tk in results:
             r = results[tk][f]
             if r["state"] in t:
@@ -60,7 +88,6 @@ def reason_table(results):
 
 
 def summarise(results):
-    """results: {ticker: evaluate_tier1 dict}. Returns counts, reasons, flags, bands, examples."""
     counts = {f: Counter() for f in FACTORS}
     reasons = {f: Counter() for f in FACTORS}
     flags = {f: Counter() for f in FACTORS}
@@ -71,7 +98,9 @@ def summarise(results):
             r = results[tk][f]
             counts[f][r["state"]] += 1
             for x in r["reasons"]:
-                reasons[f][x.split(":")[-1].strip() if "latest period ended" not in x else "latest period older than 200 days"] += 1
+                reasons[f]["latest period older than 200 days"
+                           if "latest period ended" in x
+                           else x.split(": ")[-1].strip()] += 1
             for x in r["flags"]:
                 flags[f][x] += 1
             if r["state"] in ("AVAILABLE", "PARTIAL") and r["band"] != "NONE":
@@ -81,16 +110,32 @@ def summarise(results):
     return counts, reasons, flags, bands, examples
 
 
+def self_check(results, counts, rt, n):
+    """Fail loudly if any invariant the client requires is broken."""
+    problems = []
+    for f in FACTORS:
+        if sum(counts[f].values()) != n:
+            problems.append(f"{f}: row sums to {sum(counts[f].values())}, expected {n}")
+        for st in ("UNKNOWN", "PARTIAL", "NOT_APPLICABLE"):
+            block, header = sum(rt[f][st].values()), counts[f][st]
+            if block != header:
+                problems.append(f"{f} {st}: reason block sums to {block}, header says {header}")
+    return problems
+
+
 def main():
     with store.conn(S.neon_dsn) as c:
         c.execute("SET TRANSACTION READ ONLY")
-        cos = c.execute("SELECT cik, ticker, sic FROM companies WHERE active ORDER BY ticker").fetchall()
+        cos = c.execute("SELECT cik, ticker, sic FROM companies WHERE active "
+                        "ORDER BY ticker").fetchall()
         raw = defaultdict(list)
-        for r in c.execute("""SELECT cik, tag, unit, value, period_start, period_end, accession,
-                                     filed_at, dimension_key
-                              FROM facts_raw WHERE tag = ANY(%s) AND filed_at <= %s""", (TAGS, ASOF)):
+        for r in c.execute("""SELECT cik, tag, unit, value, period_start, period_end,
+                                     accession, filed_at, dimension_key
+                              FROM facts_raw WHERE tag = ANY(%s) AND filed_at <= %s""",
+                           (TAGS, ASOF)):
             raw[r["cik"]].append(dict(r))
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
+
     results, diag = {}, []
     for co in cos:
         f = FactSet(raw.get(co["cik"], []), ASOF)
@@ -98,68 +143,105 @@ def main():
         d = Q.ttm_diagnosis(f, Q.NI)
         if d:
             diag.append((co["ticker"], d))
-    print(f"=== QUALITY TIER 1 COVERAGE · REAL ENGINE · as-of {ASOF} · {len(cos)} companies ===")
+
+    n = len(cos)
+    print(f"=== QUALITY TIER 1 COVERAGE · REAL ENGINE · as-of {ASOF} · {n} companies ===")
     print(f"formula {Q.FORMULA_VERSION} · database now: {storage_guard.describe(db)}")
     counts, reasons, flags, bands, examples = summarise(results)
+    rt = reason_table(results)
+
     print(f"\n{'factor':<26}" + "".join(f"{s[:9]:>11}" for s in STATES) + f"{'sum':>6}")
     for f in FACTORS:
         row = counts[f]
-        print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES) + f"{sum(row.values()):>6}")
+        print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES)
+              + f"{sum(row.values()):>6}")
+
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
     for f in FACTORS:
-        print(f"  {f}: " + "; ".join(f"{k} ({n})" for k, n in reasons[f].most_common(5)))
-    print("\n=== REASON RECONCILIATION (one primary reason per company; each block sums to its count) ===")
-    rt = reason_table(results)
+        print(f"  {f}: " + "; ".join(f"{k} ({v})" for k, v in reasons[f].most_common(5)))
+
+    print("\n=== REASON RECONCILIATION (one primary reason per company) ===")
     for f in FACTORS:
-        for st in ("UNKNOWN", "PARTIAL"):
+        for st in ("UNKNOWN", "PARTIAL", "NOT_APPLICABLE"):
             c = rt[f][st]
             if not c:
                 continue
-            print(f"  {f} {st} = {sum(c.values())}: " + "; ".join(f"{k} {n}" for k, n in c.most_common()))
+            print(f"  {f} {st} = {sum(c.values())}: "
+                  + "; ".join(f"{k} {v}" for k, v in c.most_common()))
+
     cc = [results[t]["cfo_conversion"] for t in results]
     nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE")
     near = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_UNDER_1PCT_OF_REVENUE")
-    print(f"\n=== CFO CONVERSION SUPPRESSION SPLIT ===")
-    print(f"  NI <= 0 (rule-mandated, no decision needed): {nonpos}")
-    print(f"  0 < |NI| < 1% of revenue (rests on the UNAPPROVED 1% floor): {near}")
-    av = [results[t]["accruals"]["value"] for t in results if results[t]["accruals"]["value"] is not None]
+    print("\n=== CFO CONVERSION SUPPRESSION SPLIT ===")
+    print(f"  NI <= 0 (rule-mandated): {nonpos}")
+    print(f"  0 < |NI| < 1% of revenue (1% floor, approved Decision 2): {near}")
+
+    av = [results[t]["accruals"]["value"] for t in results
+          if results[t]["accruals"]["value"] is not None]
     print("\n=== ACCRUAL FLAG SENSITIVITY (scored companies: %d) ===" % len(av))
     for lo in (-0.10, -0.15, -0.20):
         print(f"  value < {lo:+.2f}: {sum(1 for v in av if v < lo)}")
     for hi in (0.10, 0.20):
         print(f"  value > {hi:+.2f}: {sum(1 for v in av if v > hi)}")
-    tr = [results[t]["operating_margin_trend"] for t in results if results[t]["operating_margin_trend"]["state"] != "UNKNOWN"]
+
+    tr = [results[t]["operating_margin_trend"] for t in results
+          if results[t]["operating_margin_trend"]["state"] in ("AVAILABLE", "PARTIAL")]
+    na_tr = sum(1 for t in results
+                if results[t]["operating_margin_trend"]["state"] == "NOT_APPLICABLE")
     neg = sum(1 for r in tr if r["evidence"].get("both_periods_negative"))
-    print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} · both periods negative (loss-making at both ends): {neg}")
-    print("\n=== PROVISIONAL PARAMETERS (every band and flag count below is PROVISIONAL, thresholds not frozen) ===")
+    print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} "
+          f"(+ {na_tr} NOT_APPLICABLE excluded) · both periods negative: {neg}")
+
+    print("\n=== PARAMETER STATUS (see Decision log 17 Dec 2026) ===")
     for name, val, status in PROVISIONAL_PARAMETERS:
         print(f"  {name}: {val} [{status}]")
+
     print("\n=== FLAGS ===")
     for f in FACTORS:
         if flags[f]:
-            print(f"  {f}: " + ", ".join(f"{k} {n}" for k, n in flags[f].most_common()))
+            print(f"  {f}: " + ", ".join(f"{k} {v}" for k, v in flags[f].most_common()))
+
     print("\n=== BANDS (AVAILABLE + PARTIAL with a value) · PROVISIONAL ===")
     for f in FACTORS:
         if bands[f]:
-            print(f"  {f}: " + ", ".join(f"{k} {n}" for k, n in bands[f].most_common()))
+            print(f"  {f}: " + ", ".join(f"{k} {v}" for k, v in bands[f].most_common()))
+
     print("\n=== NAMED EXAMPLES (first three alphabetically per state) ===")
     for f in FACTORS:
-        print(f"  {f}: " + " | ".join(f"{s}: {','.join(examples[f][s]) or '-'}" for s in STATES))
+        print(f"  {f}: " + " | ".join(
+            f"{s}: {','.join(examples[f][s]) or '-'}" for s in STATES))
+
     print(f"\n=== NET INCOME 'prior_ytd_missing' DIAGNOSIS ({len(diag)} companies; first 12) ===")
     for tk, d in diag[:12]:
-        print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · prior-year durations seen: {d['prior_year_durations']}")
-    print("\n=== CONFIRMED REITs (routed to SPECIALIST_REIT_PENDING) ===")
+        print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · "
+              f"prior-year durations seen: {d['prior_year_durations']}")
+
+    print("\n=== CONFIRMED REITs (routed to SPECIALIST_REIT_PENDING, all factors) ===")
     for tk in sorted(Q.SPECIALIST_REIT_PENDING):
         if tk in results:
             print(f"  {tk}: " + ", ".join(f"{f}={results[tk][f]['state']}" for f in FACTORS))
+
     with open("quality_tier1_by_company.csv", "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["ticker", "cik", "sic"] + [f"{f}_{k}" for f in FACTORS for k in ("state", "value", "band", "flags", "reasons")])
+        w.writerow(["ticker", "cik", "sic"]
+                   + [f"{f}_{k}" for f in FACTORS for k in ("state", "value", "band", "flags", "reasons")])
         for co in cos:
             r = results[co["ticker"]]
-            w.writerow([co["ticker"], co["cik"], co["sic"]] + [x for f in FACTORS for x in (
-                r[f]["state"], r[f]["value"], r[f]["band"], "|".join(r[f]["flags"]), "|".join(r[f]["reasons"]))])
-    print("\nwrote quality_tier1_by_company.csv · read-only, nothing written to the database")
+            w.writerow([co["ticker"], co["cik"], co["sic"]]
+                       + [x for f in FACTORS for x in (
+                           r[f]["state"], r[f]["value"], r[f]["band"],
+                           "|".join(r[f]["flags"]), "|".join(r[f]["reasons"]))])
+
+    problems = self_check(results, counts, rt, n)
+    print("\n=== SELF-CHECK ===")
+    if problems:
+        for p in problems:
+            print(f"  FAIL: {p}")
+        print("wrote quality_tier1_by_company.csv · RECONCILIATION FAILED")
+        raise SystemExit(1)
+    print("  PASS: every factor row sums to the universe; every reason block sums "
+          "to its state count; NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
+    print("wrote quality_tier1_by_company.csv · read-only, nothing written to the database")
 
 
 if __name__ == "__main__":
