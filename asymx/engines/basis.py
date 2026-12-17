@@ -13,6 +13,10 @@ Safeguard 3  verification states; a conflict is never resolved by newest accessi
 PIT: only observations filed on or before the as-of date are considered. A later
 filing cannot retroactively invalidate an earlier evaluation.
 
+Determinism: observations are sorted by (filed_at, accession, value) before
+pairing and entries are emitted in key order, so shuffled input gives identical
+output.
+
 No new ingestion, no storage. Reads the same raw rows the engine already reads.
 """
 from __future__ import annotations
@@ -21,7 +25,7 @@ from decimal import Decimal
 
 POLICY_VERSION = "quality-v1.1"
 RATIO_THRESHOLD = Decimal("1.5")        # PROVISIONAL_UNVALIDATED (client approved)
-MATERIALITY_USD = Decimal("100000")     # PROPOSED — not yet client-approved, see note
+MATERIALITY_USD = Decimal("100000")     # DEVELOPER PROPOSAL — not yet client-approved
 UNITS_SCANNED = ("USD",)                # Tier 1 consumes USD facts only
 
 UNVERIFIED = "UNVERIFIED_DISCONTINUITY"
@@ -44,9 +48,9 @@ REASON_BOUNDARY = "ENTITY_CHANGE_BOUNDARY_CROSSED"
 # Human-verified determinations, recorded as code with a regression test — the same
 # discipline as SPECIALIST_REIT_PENDING. No new table, no storage growth.
 # Key: (cik, tag, period_start, period_end). Value: dict with "status" and, per status:
-#   VERIFIED_RESTATEMENT      -> consistent_from: ISO filing date
-#   VERIFIED_ENTITY_CHANGE    -> boundary_filed_at: ISO filing date
-#   VERIFIED_TAGGING_ERROR    -> exclude_accessions: [accession, ...]
+#   VERIFIED_RESTATEMENT         -> consistent_from: ISO filing date
+#   VERIFIED_ENTITY_CHANGE       -> boundary_filed_at: ISO filing date
+#   VERIFIED_TAGGING_ERROR       -> exclude_accessions: [accession, ...]
 #   VERIFIED_PRESENTATION_CHANGE -> exclude_accessions: [accession, ...]
 # Every entry must carry "evidence": accession(s) and the note that settled it.
 VERIFICATIONS: dict = {}
@@ -57,16 +61,22 @@ def _dec(v):
 
 
 def _s(v):
+    """DATES ONLY: ISO yyyy-mm-dd. Never use on tags, accessions or other identity."""
     return "" if v is None else str(v)[:10]
+
+
+def _key(v):
+    """Identity fields, full length. Truncating these silently merges concepts."""
+    return "" if v is None else str(v)
 
 
 def comparison_key(r):
     """Client-mandated matching attributes. Dimension context must match, and only
     undimensioned facts feed Tier 1, so dimensioned rows are out of scope entirely.
     Same period_start and period_end implies the same fiscal-period interpretation."""
-    return (_s(r.get("cik")), _s(r.get("taxonomy")), _s(r.get("tag")),
-            _s(r.get("unit")), _s(r.get("period_start")), _s(r.get("period_end")),
-            _s(r.get("dimension_key")))
+    return (_key(r.get("cik")), _key(r.get("taxonomy")), _key(r.get("tag")),
+            _key(r.get("unit")), _s(r.get("period_start")), _s(r.get("period_end")),
+            _key(r.get("dimension_key")))
 
 
 def compare(v1, v2, materiality=MATERIALITY_USD):
@@ -111,7 +121,7 @@ class BasisRegistry:
     def __init__(self, entries):
         self._e = {}
         for e in entries:
-            self._e[(e.tag, e.unit, e.period_start, e.period_end)] = e
+            self._e[(_key(e.tag), _key(e.unit), _s(e.period_start), _s(e.period_end))] = e
 
     def __len__(self):
         return len(self._e)
@@ -123,7 +133,7 @@ class BasisRegistry:
         return [e.to_dict() for e in self.entries()]
 
     def _get(self, tag, period_start, period_end, unit):
-        return self._e.get((_s(tag), _s(unit), _s(period_start), _s(period_end)))
+        return self._e.get((_key(tag), _key(unit), _s(period_start), _s(period_end)))
 
     def blocking(self, tag, period_start, period_end, unit="USD", filed_at=None):
         """Reason code if THIS observation's basis is unresolved, else None.
@@ -134,7 +144,7 @@ class BasisRegistry:
         if e.status == VERIFIED_RESTATEMENT:
             cf = _s(e.verification.get("consistent_from"))
             if cf and filed_at is not None and _s(filed_at) >= cf:
-                return None                    # every leg on the restated basis
+                return None                    # this leg is on the restated basis
             return REASON_INCOMPLETE
         if e.status == VERIFIED_ENTITY_CHANGE:
             return REASON_BOUNDARY
@@ -149,7 +159,7 @@ class BasisRegistry:
             if not b:
                 continue
             sides = {_s(o.filed_at) < b for o in obs
-                     if o is not None and _s(o.tag) == e.tag}
+                     if o is not None and _key(o.tag) == e.tag}
             if len(sides) > 1:
                 return True
         return False
@@ -163,24 +173,27 @@ def scan(rows, asof, materiality=MATERIALITY_USD, verifications=None):
     for r in rows:
         if not r.get("filed_at") or _s(r["filed_at"]) > asof_s:
             continue                            # PIT: later filings invisible
-        if _s(r.get("dimension_key")) != "":
+        if _key(r.get("dimension_key")) != "":
             continue                            # engine ignores dimensioned facts
-        if _s(r.get("unit")) not in UNITS_SCANNED:
+        if _key(r.get("unit")) not in UNITS_SCANNED:
             continue
         if r.get("value") is None:
             continue
         groups.setdefault(comparison_key(r), []).append(r)
 
     entries = []
-    for key, obs in groups.items():
+    for key in sorted(groups):                  # deterministic entry order
+        obs = sorted(groups[key],
+                     key=lambda r: (_s(r["filed_at"]), _key(r.get("accession")),
+                                    str(_dec(r["value"]))))
         if len(obs) < 2:
             continue
         cik, taxonomy, tag, unit, ps, pe, dim = key
         v = ver.get((cik, tag, ps, pe)) or {}
         status = v.get("status", UNVERIFIED)
-        drop = set(v.get("exclude_accessions") or ()) if status in (
+        drop = {_key(x) for x in (v.get("exclude_accessions") or ())} if status in (
             VERIFIED_TAGGING_ERROR, VERIFIED_PRESENTATION_CHANGE) else set()
-        usable = [r for r in obs if _s(r.get("accession")) not in drop]
+        usable = [r for r in obs if _key(r.get("accession")) not in drop]
         if len(usable) < 2:
             continue
         kinds, pairs = set(), []
@@ -193,7 +206,7 @@ def scan(rows, asof, materiality=MATERIALITY_USD, verifications=None):
                 kinds.add(kind)
                 pairs.append(dict(
                     value_1=float(_dec(a["value"])), value_2=float(_dec(b["value"])),
-                    accession_1=_s(a.get("accession")), accession_2=_s(b.get("accession")),
+                    accession_1=_key(a.get("accession")), accession_2=_key(b.get("accession")),
                     filed_1=_s(a["filed_at"]), filed_2=_s(b["filed_at"]),
                     ratio=float(ratio) if ratio is not None else None, kind=kind))
         if not kinds:
