@@ -194,3 +194,17 @@ def test_sbc_cfo_without_revenue_is_computed_but_partial():
     s = Q.sbc_burden(fs(rows))
     assert s["cfo"].state == "PARTIAL" and abs(s["cfo"].value - 50 / 130) < 1e-9
     assert "near-zero" in s["cfo"].reasons[0]
+
+
+def test_tier1_coverage_summary_counts_and_examples():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "mq", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jobs", "measure_quality_tier1.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    good = Q.evaluate_tier1(fs(base()))
+    empty = Q.evaluate_tier1(fs([]))
+    counts, reasons, flags, bands, examples = m.summarise({"AAA": good, "BBB": empty, "CCC": empty})
+    assert sum(counts["accruals"].values()) == 3
+    assert counts["sbc_revenue"]["UNKNOWN"] == 2 and counts["sbc_revenue"]["AVAILABLE"] == 1
+    assert examples["sbc_revenue"]["UNKNOWN"] == ["BBB", "CCC"]
+    assert not any(k not in m.STATES for f in m.FACTORS for k in counts[f])

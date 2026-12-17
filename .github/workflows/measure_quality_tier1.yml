@@ -1,0 +1,21 @@
+name: measure_quality_tier1
+on: [workflow_dispatch]
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/measure_quality_tier1.py | tee quality_tier1_report.txt
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quality_tier1
+          path: |
+            quality_tier1_report.txt
+            quality_tier1_by_company.csv
+          retention-days: 14
