@@ -51,9 +51,13 @@ def main():
                               FROM facts_raw WHERE tag = ANY(%s) AND filed_at <= %s""", (TAGS, ASOF)):
             raw[r["cik"]].append(dict(r))
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
-    results = {}
+    results, diag = {}, []
     for co in cos:
-        results[co["ticker"]] = Q.evaluate_tier1(FactSet(raw.get(co["cik"], []), ASOF), co["ticker"])
+        f = FactSet(raw.get(co["cik"], []), ASOF)
+        results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"])
+        d = Q.ttm_diagnosis(f, Q.NI)
+        if d:
+            diag.append((co["ticker"], d))
     print(f"=== QUALITY TIER 1 COVERAGE · REAL ENGINE · as-of {ASOF} · {len(cos)} companies ===")
     print(f"formula {Q.FORMULA_VERSION} · database now: {storage_guard.describe(db)}")
     counts, reasons, flags, bands, examples = summarise(results)
@@ -75,6 +79,9 @@ def main():
     print("\n=== NAMED EXAMPLES (first three alphabetically per state) ===")
     for f in FACTORS:
         print(f"  {f}: " + " | ".join(f"{s}: {','.join(examples[f][s]) or '-'}" for s in STATES))
+    print(f"\n=== NET INCOME 'prior_ytd_missing' DIAGNOSIS ({len(diag)} companies; first 12) ===")
+    for tk, d in diag[:12]:
+        print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · prior-year durations seen: {d['prior_year_durations']}")
     print("\n=== REIT CANDIDATES (unconfirmed; not routed) ===")
     for tk in Q.REIT_CANDIDATES_UNCONFIRMED:
         if tk in results:

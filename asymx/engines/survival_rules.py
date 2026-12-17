@@ -77,7 +77,8 @@ FUTURE_DATE_TOLERANCE_DAYS = 45
 QUARTER = (75, 120)
 ANNUAL = (350, 380)
 YTD = (75, 295)
-YTD_START_TOLERANCE_DAYS = 7   # 52/53-week years start within days of the prior year end
+YTD_START_TOLERANCE_DAYS = 7
+YTD_LENGTH_TOLERANCE_DAYS = 7   # 52/53-week years start within days of the prior year end
 
 
 def _d(s):
@@ -186,11 +187,16 @@ class FactSet:
         if not ytd:
             return a, None, [a]
         y = max(ytd, key=lambda o: (o.period_end, o.days()))
-        prior = [o for o in obs if o.period_start == a.period_start
-                 and o.days() == y.days() and o.period_end < a.period_end]
+        # Prior-year YTD: same fiscal-year start as the annual, same length. 52/53-week filers
+        # can differ by a few days in start and length, so a small tolerance applies; the
+        # closest match wins (exact matches always beat tolerant ones).
+        prior = [o for o in obs if o.days() and o.period_end < a.period_end
+                 and abs((_d(o.period_start) - _d(a.period_start)).days) <= YTD_START_TOLERANCE_DAYS
+                 and abs(o.days() - y.days()) <= YTD_LENGTH_TOLERANCE_DAYS]
         if not prior:
             return None, "prior_ytd_missing", [a, y]
-        p = prior[-1]
+        p = min(prior, key=lambda o: (abs((_d(o.period_start) - _d(a.period_start)).days)
+                                      + abs(o.days() - y.days()), -_d(o.period_end).toordinal()))
         val = a.value + y.value - p.value
         return Obs(tag, unit, val, y.period_start, y.period_end, y.accession, y.filed_at), None, [a, y, p]
 

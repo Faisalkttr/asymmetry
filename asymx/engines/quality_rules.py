@@ -108,6 +108,20 @@ def _current_ttm(fs, tag):
     return o, [], len(parts) == 1
 
 
+def ttm_diagnosis(fs, tag):
+    """Why a TTM could not be built: the annual and current-YTD legs found and every duration
+    fact for the tag, so a human can see what the prior-year leg should have matched."""
+    o, why, parts = fs.ttm(tag)
+    if why != "prior_ytd_missing":
+        return None
+    a, y = parts[0], parts[1]
+    others = sorted({(x.period_start, x.period_end, x.days()) for x in fs._cand(tag, "USD")
+                     if x.period_start and x.period_end < a.period_end and x.period_end >= str(int(a.period_end[:4]) - 1)},
+                    key=lambda t: t[1])
+    return dict(annual=(a.period_start, a.period_end, a.days()), ytd=(y.period_start, y.period_end, y.days()),
+                prior_year_durations=[(s, e, d) for s, e, d in others if 60 <= (d or 0) <= 300][:8])
+
+
 def _revenue_ttm(fs):
     for tag in REV_TAGS:
         o, _, annual_only = _current_ttm(fs, tag)

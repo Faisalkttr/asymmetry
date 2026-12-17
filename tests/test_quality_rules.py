@@ -208,3 +208,23 @@ def test_tier1_coverage_summary_counts_and_examples():
     assert counts["sbc_revenue"]["UNKNOWN"] == 2 and counts["sbc_revenue"]["AVAILABLE"] == 1
     assert examples["sbc_revenue"]["UNKNOWN"] == ["BBB", "CCC"]
     assert not any(k not in m.STATES for f in m.FACTORS for k in counts[f])
+
+
+def test_ttm_prior_leg_tolerates_52_53_week_year_drift():
+    rows = [dur(Q.NI, 100, "2025-01-05", "2026-01-03", "2026-02-20", "K"),         # 52w+1: 363 days
+            dur(Q.NI, 70, "2026-01-04", "2026-10-03", "2026-11-01", "Q3"),          # 273 days
+            dur(Q.NI, 60, "2025-01-05", "2025-10-04", "2025-11-01", "Q3P")]         # 273 days, 1 day later end
+    o, why, _ = FactSet(rows, "2026-12-15").ttm(Q.NI)
+    assert why is None and float(o.value) == 110.0
+    rows2 = [dict(r) for r in rows]
+    rows2[2] = dur(Q.NI, 60, "2025-02-20", "2025-10-04", "2025-11-01", "Q3P")      # starts 46 days off: no match
+    o2, why2, _ = FactSet(rows2, "2026-12-15").ttm(Q.NI)
+    assert o2 is None and why2 == "prior_ytd_missing"
+
+
+def test_ttm_diagnosis_reports_what_it_found():
+    rows = [dur(Q.NI, 100, "2025-01-01", "2025-12-31", "2026-02-20", "K"),
+            dur(Q.NI, 70, "2026-01-01", "2026-09-30", "2026-11-01", "Q3")]
+    d = Q.ttm_diagnosis(FactSet(rows, "2026-12-15"), Q.NI)
+    assert d["annual"][1] == "2025-12-31" and d["ytd"][1] == "2026-09-30"
+    assert Q.ttm_diagnosis(FactSet(base(), "2026-12-15"), Q.NI) is None
