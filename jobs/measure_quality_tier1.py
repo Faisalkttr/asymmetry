@@ -1,24 +1,27 @@
-"""Tier 1 coverage through the REAL engine (READ-ONLY), quality-v1.1.
+"""Tier 1 coverage through the REAL engine (READ-ONLY). Replaces the proxy coverage job for the
+client numbers: every state below is what quality_rules.evaluate_tier1 returns for a company
+as of today, point-in-time. No thresholds changed, no scores, nothing written to the database.
+Also prints flag counts, band distributions and named examples of each state.
 
-Adds the basis-consistency guard: basis.scan runs on the PRE-reduction raw rows
-(the PIT reduction discards superseded observations, which are exactly what the
-guard must compare), then only the calculations depending on an unresolved
-discontinuity are suppressed. Self-checking: fails if any row or reason block
-does not reconcile. Nothing is written to the database.
+quality-v1.1: runs the basis-consistency scan on pre-reduction rows (the PIT reduction
+discards superseded observations, which are exactly what the guard must compare), then
+passes the registry to evaluate_tier1. Sub-material warnings do not block; only factors
+whose legs cross an unresolved discontinuity are suppressed.
 """
-import os, sys, csv
+import os, sys, csv, json
 from collections import Counter, defaultdict
 from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
-from asymx import store, storage_guard, pit
+from asymx import store, storage_guard
 from asymx.engines import quality_rules as Q
 from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
 
 ASOF = date.today().isoformat()
 TAGS = list(Q.REV_TAGS) + [Q.NI, Q.OCF, Q.CAPEX, Q.EBIT, Q.SBC, Q.ASSETS]
-FACTORS = list(Q.TIER1_KEYS)
+FACTORS = ["accruals", "cfo_conversion", "fcf_conversion", "operating_margin_current",
+           "operating_margin_trend", "sbc_revenue", "sbc_cfo"]
 STATES = Q.STATES
 
 PROVISIONAL_PARAMETERS = [
@@ -40,21 +43,26 @@ PROVISIONAL_PARAMETERS = [
      "APPROVED 17 Dec Decision 1 (directional rule)"),
     ("Accrual implausible-magnitude guard", "|accruals| > 100% of average assets",
      "APPROVED 17 Dec Decision 1"),
-    ("Margin-trend magnitude guard", "+/-100,000 bps", "APPROVED 17 Dec Decision 1"),
+    ("Margin-trend magnitude guard", "+/-100,000 bps",
+     "APPROVED 17 Dec Decision 1"),
     ("CFO / FCF conversion bands", "> 1.0 strong, 0.7-1.0 adequate, < 0.7 weak",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
     ("SBC/revenue bands", "> 10% WATCH, > 20% HIGH",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
     ("SBC/CFO bands", "> 20% WATCH, > 50% HIGH",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
-    ("Margin direction (3y)", "+/-200 bps", "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
-    ("Currency window", "200 days", "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Margin direction (3y)", "+/-200 bps",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Currency window", "200 days",
+     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
     ("Minimum trend history", "3 aligned annual observations",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
 ]
 
 
 def primary_reason(r):
+    """ONE category per non-AVAILABLE result: the first recorded reason (or flag), so the
+    categories of a factor sum exactly to its UNKNOWN and PARTIAL counts."""
     if r["state"] == "AVAILABLE":
         return None
     if r["state"] == "NOT_APPLICABLE":
@@ -93,7 +101,7 @@ def summarise(results):
             counts[f][r["state"]] += 1
             for x in r["reasons"]:
                 reasons[f]["latest period older than 200 days"
-                           if "latest period ended" in x else x.split(": ")[-1].strip()] += 1
+                           if "latest period ended" not in x else "latest period older than 200 days"] += 1
             for x in r["flags"]:
                 flags[f][x] += 1
             if r["state"] in ("AVAILABLE", "PARTIAL") and r["band"] != "NONE":
@@ -104,6 +112,7 @@ def summarise(results):
 
 
 def self_check(results, counts, rt, n):
+    """Fail loudly if any invariant the client requires is broken."""
     problems = []
     for f in FACTORS:
         if sum(counts[f].values()) != n:
@@ -120,21 +129,18 @@ def main():
         c.execute("SET TRANSACTION READ ONLY")
         cos = c.execute("SELECT cik, ticker, sic FROM companies WHERE active ORDER BY ticker").fetchall()
         raw = defaultdict(list)
-        for r in c.execute("""SELECT cik, tag, unit, value, period_start, period_end,
-                                     accession, filed_at, dimension_key, form
-                              FROM facts_raw
-                              WHERE tag = ANY(%s) AND filed_at <= %s
-                                AND COALESCE(quarantined, FALSE) = FALSE""",
+        for r in c.execute("""SELECT cik, tag, unit, value, period_start, period_end, accession,
+                                     filed_at, dimension_key, form
+                              FROM facts_raw WHERE tag = ANY(%s) AND filed_at <= %s""",
                            (TAGS, ASOF)):
             raw[r["cik"]].append(dict(r))
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
 
-    results, diag, registries = {}, [], {}
+    results, diag = {}, []
     for co in cos:
         rows = raw.get(co["cik"], [])
-        reg = B.scan(rows, ASOF)                       # PRE-reduction: needs the losers
-        registries[co["ticker"]] = reg
-        selected, _ = pit.select_asof(rows, ASOF)
+        reg = B.scan(rows, ASOF, verifications=B.VERIFICATIONS)
+        selected, _ = __import__("asymx.pit", fromlist=["select_asof"]).select_asof(rows, ASOF)
         f = FactSet(list(selected.values()), ASOF)
         results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"], basis=reg)
         d = Q.ttm_diagnosis(f, Q.NI)
@@ -153,48 +159,42 @@ def main():
         print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES) + f"{sum(row.values()):>6}")
 
     print("\n=== BASIS-CONSISTENCY GUARD (quality-v1.1) ===")
-    flagged = {t: r for t, r in registries.items() if len(r)}
+    flagged = {t: reg for t, reg in [(co["ticker"], B.scan(raw.get(co["cik"], []), ASOF, verifications=B.VERIFICATIONS)) for co in cos] if len(reg)}
     print(f"  companies with a same-period discontinuity: {len(flagged)}")
-    print(f"  total discontinuous economic keys: {sum(len(r) for r in flagged.values())}")
-    for t in sorted(flagged):
-        for e in flagged[t].entries():
-            print(f"  {t} {e.tag} {e.period_start or '(instant)'}..{e.period_end} "
-                  f"kinds={e.kinds} status={e.status} filings={e.filed_dates}")
-            for p in e.pairs[:2]:
-                print(f"      {p['value_1']:,.0f} ({p['accession_1']}, {p['filed_1']}) vs "
-                      f"{p['value_2']:,.0f} ({p['accession_2']}, {p['filed_2']}) "
-                      f"ratio={p['ratio']} kind={p['kind']}")
+    print(f"  total discontinuous economic keys: {sum(len(reg) for reg in flagged.values())}")
+    for t in sorted(flagged)[:10]:
+        reg = flagged[t]
+        for e in reg.entries()[:3]:
+            print(f"    {t} {e.tag} {e.period_start or '(instant)'}..{e.period_end} kinds={e.kinds} status={e.status}")
     blocked = [(t, f) for t in results for f in FACTORS
                if any(x in results[t][f]["reasons"] for x in
                       (B.REASON_TTM, B.REASON_ASSETS, B.REASON_INCOMPLETE, B.REASON_BOUNDARY))]
     print(f"  calculations suppressed by dependency: {len(blocked)}")
-    for t, f in sorted(blocked):
-        print(f"      {t} · {f} · {results[t][f]['reasons']}")
+    for t, f in sorted(blocked)[:20]:
+        print(f"    {t} · {f} · {results[t][f]['reasons']}")
 
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
     for f in FACTORS:
-        print(f"  {f}: " + "; ".join(f"{k} ({v})" for k, v in reasons[f].most_common(5)))
+        print(f"  {f}: " + "; ".join(f"{k} ({n})" for k, n in reasons[f].most_common(5)))
 
-    print("\n=== REASON RECONCILIATION (one primary reason per company) ===")
+    print("\n=== REASON RECONCILIATION (one primary reason per company; each block sums to its count) ===")
     for f in FACTORS:
         for st in ("UNKNOWN", "PARTIAL", "NOT_APPLICABLE"):
             c = rt[f][st]
             if not c:
                 continue
-            print(f"  {f} {st} = {sum(c.values())}: " + "; ".join(f"{k} {v}" for k, v in c.most_common()))
+            print(f"  {f} {st} = {sum(c.values())}: " + "; ".join(f"{k} {n}" for k, n in c.most_common()))
 
     cc = [results[t]["cfo_conversion"] for t in results]
-    nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE"
-                 and r["state"] == "PARTIAL")
-    near = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_UNDER_1PCT_OF_REVENUE"
-               and r["state"] == "PARTIAL")
-    print("\n=== CFO CONVERSION SUPPRESSION SPLIT (PARTIAL only) ===")
-    print(f"  NI <= 0 (rule-mandated): {nonpos}")
+    nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE")
+    near = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_UNDER_1PCT_OF_REVENUE")
+    print(f"\n=== CFO CONVERSION SUPPRESSION SPLIT ===")
+    print(f"  NI <= 0 (rule-mandated, no decision needed): {nonpos}")
     print(f"  0 < |NI| < 1% of revenue (1% floor, approved Decision 2): {near}")
 
     av = [results[t]["accruals"]["value"] for t in results
           if results[t]["accruals"]["value"] is not None]
-    print("\n=== ACCRUAL FLAG SENSITIVITY (scored companies: %d) ===" % len(av))
+    print(f"\n=== ACCRUAL FLAG SENSITIVITY (scored companies: {len(av)}) ===")
     for lo in (-0.10, -0.15, -0.20):
         print(f"  value < {lo:+.2f}: {sum(1 for v in av if v < lo)}")
     for hi in (0.10, 0.20):
@@ -205,22 +205,21 @@ def main():
     na_tr = sum(1 for t in results
                 if results[t]["operating_margin_trend"]["state"] == "NOT_APPLICABLE")
     neg = sum(1 for r in tr if r["evidence"].get("both_periods_negative"))
-    print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} "
-          f"(+ {na_tr} NOT_APPLICABLE excluded) · both periods negative: {neg}")
+    print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} (+ {na_tr} NOT_APPLICABLE excluded) · both periods negative: {neg}")
 
-    print("\n=== PARAMETER STATUS ===")
+    print("\n=== PARAMETER STATUS (see Decision log 17 Dec 2026) ===")
     for name, val, status in PROVISIONAL_PARAMETERS:
         print(f"  {name}: {val} [{status}]")
 
     print("\n=== FLAGS ===")
     for f in FACTORS:
         if flags[f]:
-            print(f"  {f}: " + ", ".join(f"{k} {v}" for k, v in flags[f].most_common()))
+            print(f"  {f}: " + ", ".join(f"{k} {n}" for k, n in flags[f].most_common()))
 
     print("\n=== BANDS (AVAILABLE + PARTIAL with a value) · PROVISIONAL ===")
     for f in FACTORS:
         if bands[f]:
-            print(f"  {f}: " + ", ".join(f"{k} {v}" for k, v in bands[f].most_common()))
+            print(f"  {f}: " + ", ".join(f"{k} {n}" for k, n in bands[f].most_common()))
 
     print("\n=== NAMED EXAMPLES (first three alphabetically per state) ===")
     for f in FACTORS:
@@ -228,10 +227,9 @@ def main():
 
     print(f"\n=== NET INCOME 'prior_ytd_missing' DIAGNOSIS ({len(diag)} companies; first 12) ===")
     for tk, d in diag[:12]:
-        print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · "
-              f"prior-year durations seen: {d['prior_year_durations']}")
+        print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · prior-year durations seen: {d['prior_year_durations']}")
 
-    print("\n=== CONFIRMED REITs (SPECIALIST_REIT_PENDING, all factors) ===")
+    print("\n=== CONFIRMED REITs (routed to SPECIALIST_REIT_PENDING) ===")
     for tk in sorted(Q.SPECIALIST_REIT_PENDING):
         if tk in results:
             print(f"  {tk}: " + ", ".join(f"{f}={results[tk][f]['state']}" for f in FACTORS))
@@ -239,8 +237,7 @@ def main():
     with open("quality_tier1_by_company.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["ticker", "cik", "sic", "basis_discontinuities"]
-                   + [f"{f}_{k}" for f in FACTORS
-                      for k in ("state", "value", "band", "flags", "reasons")])
+                   + [f"{f}_{k}" for f in FACTORS for k in ("state", "value", "band", "flags", "reasons")])
         for co in cos:
             r = results[co["ticker"]]
             w.writerow([co["ticker"], co["cik"], co["sic"], r["basis_discontinuities"]]
@@ -255,8 +252,8 @@ def main():
             print(f"  FAIL: {p}")
         print("wrote quality_tier1_by_company.csv · RECONCILIATION FAILED")
         raise SystemExit(1)
-    print("  PASS: every factor row sums to the universe; every reason block sums to its "
-          "state count; NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
+    print("  PASS: every factor row sums to the universe; every reason block sums to its state count; "
+          "NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
     print("wrote quality_tier1_by_company.csv · read-only, nothing written to the database")
 
 
