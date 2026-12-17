@@ -1,32 +1,31 @@
-"""Tier 1 coverage through the REAL engine (READ-ONLY). Every state below is what
-quality_rules.evaluate_tier1 returns for a company as of today, point-in-time.
-No thresholds changed, no scores, nothing written to the database.
+"""Tier 1 coverage through the REAL engine (READ-ONLY), quality-v1.1.
 
-Self-checking: the job FAILS (exit 1) unless every factor row sums to the
-universe size and every reason block sums to its state count. NOT_APPLICABLE
-results are never counted inside UNKNOWN/PARTIAL reason blocks.
-
-PIT selection (17 Dec): rows are reduced through pit.select_asof, which applies
-form precedence (10-K/10-Q > 8-K > DEF 14A/other) before FactSet sees them, so a
-later proxy cannot displace an earlier periodic report. Quarantined rows are
-excluded at the SQL boundary.
+Adds the basis-consistency guard: basis.scan runs on the PRE-reduction raw rows
+(the PIT reduction discards superseded observations, which are exactly what the
+guard must compare), then only the calculations depending on an unresolved
+discontinuity are suppressed. Self-checking: fails if any row or reason block
+does not reconcile. Nothing is written to the database.
 """
-import os, sys, csv, json
+import os, sys, csv
 from collections import Counter, defaultdict
 from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store, storage_guard, pit
 from asymx.engines import quality_rules as Q
+from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
 
 ASOF = date.today().isoformat()
 TAGS = list(Q.REV_TAGS) + [Q.NI, Q.OCF, Q.CAPEX, Q.EBIT, Q.SBC, Q.ASSETS]
-FACTORS = ["accruals", "cfo_conversion", "fcf_conversion", "operating_margin_current",
-           "operating_margin_trend", "sbc_revenue", "sbc_cfo"]
+FACTORS = list(Q.TIER1_KEYS)
 STATES = Q.STATES
 
 PROVISIONAL_PARAMETERS = [
+    ("Basis discontinuity ratio", "1.5x (absolute values)",
+     "APPROVED 17 Dec quality-v1.1 · PROVISIONAL_UNVALIDATED"),
+    ("Basis materiality floor", "$100,000",
+     "DEVELOPER PROPOSAL — not yet client-approved"),
     ("Near-zero NI floor (CFO/FCF ratio)", "1% of TTM revenue",
      "APPROVED 17 Dec Decision 2 · PROVISIONAL_UNVALIDATED"),
     ("Near-zero CFO floor (SBC/CFO)", "1% of TTM revenue",
@@ -41,18 +40,15 @@ PROVISIONAL_PARAMETERS = [
      "APPROVED 17 Dec Decision 1 (directional rule)"),
     ("Accrual implausible-magnitude guard", "|accruals| > 100% of average assets",
      "APPROVED 17 Dec Decision 1"),
-    ("Margin-trend magnitude guard", "+/-100,000 bps",
-     "APPROVED 17 Dec Decision 1"),
+    ("Margin-trend magnitude guard", "+/-100,000 bps", "APPROVED 17 Dec Decision 1"),
     ("CFO / FCF conversion bands", "> 1.0 strong, 0.7-1.0 adequate, < 0.7 weak",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
     ("SBC/revenue bands", "> 10% WATCH, > 20% HIGH",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
     ("SBC/CFO bands", "> 20% WATCH, > 50% HIGH",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
-    ("Margin direction (3y)", "+/-200 bps",
-     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
-    ("Currency window", "200 days",
-     "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Margin direction (3y)", "+/-200 bps", "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
+    ("Currency window", "200 days", "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
     ("Minimum trend history", "3 aligned annual observations",
      "APPROVED AS PROVISIONAL 17 Dec Decision 5"),
 ]
@@ -97,8 +93,7 @@ def summarise(results):
             counts[f][r["state"]] += 1
             for x in r["reasons"]:
                 reasons[f]["latest period older than 200 days"
-                           if "latest period ended" in x
-                           else x.split(": ")[-1].strip()] += 1
+                           if "latest period ended" in x else x.split(": ")[-1].strip()] += 1
             for x in r["flags"]:
                 flags[f][x] += 1
             if r["state"] in ("AVAILABLE", "PARTIAL") and r["band"] != "NONE":
@@ -134,11 +129,14 @@ def main():
             raw[r["cik"]].append(dict(r))
         db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
 
-    results, diag = {}, []
+    results, diag, registries = {}, [], {}
     for co in cos:
-        selected, _ = pit.select_asof(raw.get(co["cik"], []), ASOF)
+        rows = raw.get(co["cik"], [])
+        reg = B.scan(rows, ASOF)                       # PRE-reduction: needs the losers
+        registries[co["ticker"]] = reg
+        selected, _ = pit.select_asof(rows, ASOF)
         f = FactSet(list(selected.values()), ASOF)
-        results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"])
+        results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"], basis=reg)
         d = Q.ttm_diagnosis(f, Q.NI)
         if d:
             diag.append((co["ticker"], d))
@@ -154,6 +152,25 @@ def main():
         row = counts[f]
         print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES) + f"{sum(row.values()):>6}")
 
+    print("\n=== BASIS-CONSISTENCY GUARD (quality-v1.1) ===")
+    flagged = {t: r for t, r in registries.items() if len(r)}
+    print(f"  companies with a same-period discontinuity: {len(flagged)}")
+    print(f"  total discontinuous economic keys: {sum(len(r) for r in flagged.values())}")
+    for t in sorted(flagged):
+        for e in flagged[t].entries():
+            print(f"  {t} {e.tag} {e.period_start or '(instant)'}..{e.period_end} "
+                  f"kinds={e.kinds} status={e.status} filings={e.filed_dates}")
+            for p in e.pairs[:2]:
+                print(f"      {p['value_1']:,.0f} ({p['accession_1']}, {p['filed_1']}) vs "
+                      f"{p['value_2']:,.0f} ({p['accession_2']}, {p['filed_2']}) "
+                      f"ratio={p['ratio']} kind={p['kind']}")
+    blocked = [(t, f) for t in results for f in FACTORS
+               if any(x in results[t][f]["reasons"] for x in
+                      (B.REASON_TTM, B.REASON_ASSETS, B.REASON_INCOMPLETE, B.REASON_BOUNDARY))]
+    print(f"  calculations suppressed by dependency: {len(blocked)}")
+    for t, f in sorted(blocked):
+        print(f"      {t} · {f} · {results[t][f]['reasons']}")
+
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
     for f in FACTORS:
         print(f"  {f}: " + "; ".join(f"{k} ({v})" for k, v in reasons[f].most_common(5)))
@@ -167,9 +184,11 @@ def main():
             print(f"  {f} {st} = {sum(c.values())}: " + "; ".join(f"{k} {v}" for k, v in c.most_common()))
 
     cc = [results[t]["cfo_conversion"] for t in results]
-    nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE")
-    near = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_UNDER_1PCT_OF_REVENUE")
-    print("\n=== CFO CONVERSION SUPPRESSION SPLIT ===")
+    nonpos = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_NON_POSITIVE"
+                 and r["state"] == "PARTIAL")
+    near = sum(1 for r in cc if r["evidence"].get("suppression_cause") == "NI_UNDER_1PCT_OF_REVENUE"
+               and r["state"] == "PARTIAL")
+    print("\n=== CFO CONVERSION SUPPRESSION SPLIT (PARTIAL only) ===")
     print(f"  NI <= 0 (rule-mandated): {nonpos}")
     print(f"  0 < |NI| < 1% of revenue (1% floor, approved Decision 2): {near}")
 
@@ -189,7 +208,7 @@ def main():
     print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} "
           f"(+ {na_tr} NOT_APPLICABLE excluded) · both periods negative: {neg}")
 
-    print("\n=== PARAMETER STATUS (see Decision log 17 Dec 2026) ===")
+    print("\n=== PARAMETER STATUS ===")
     for name, val, status in PROVISIONAL_PARAMETERS:
         print(f"  {name}: {val} [{status}]")
 
@@ -205,26 +224,26 @@ def main():
 
     print("\n=== NAMED EXAMPLES (first three alphabetically per state) ===")
     for f in FACTORS:
-        print(f"  {f}: " + " | ".join(
-            f"{s}: {','.join(examples[f][s]) or '-'}" for s in STATES))
+        print(f"  {f}: " + " | ".join(f"{s}: {','.join(examples[f][s]) or '-'}" for s in STATES))
 
     print(f"\n=== NET INCOME 'prior_ytd_missing' DIAGNOSIS ({len(diag)} companies; first 12) ===")
     for tk, d in diag[:12]:
         print(f"  {tk}: annual {d['annual']} · ytd {d['ytd']} · "
               f"prior-year durations seen: {d['prior_year_durations']}")
 
-    print("\n=== CONFIRMED REITs (routed to SPECIALIST_REIT_PENDING, all factors) ===")
+    print("\n=== CONFIRMED REITs (SPECIALIST_REIT_PENDING, all factors) ===")
     for tk in sorted(Q.SPECIALIST_REIT_PENDING):
         if tk in results:
             print(f"  {tk}: " + ", ".join(f"{f}={results[tk][f]['state']}" for f in FACTORS))
 
     with open("quality_tier1_by_company.csv", "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["ticker", "cik", "sic"]
-                   + [f"{f}_{k}" for f in FACTORS for k in ("state", "value", "band", "flags", "reasons")])
+        w.writerow(["ticker", "cik", "sic", "basis_discontinuities"]
+                   + [f"{f}_{k}" for f in FACTORS
+                      for k in ("state", "value", "band", "flags", "reasons")])
         for co in cos:
             r = results[co["ticker"]]
-            w.writerow([co["ticker"], co["cik"], co["sic"]]
+            w.writerow([co["ticker"], co["cik"], co["sic"], r["basis_discontinuities"]]
                        + [x for f in FACTORS for x in (
                            r[f]["state"], r[f]["value"], r[f]["band"],
                            "|".join(r[f]["flags"]), "|".join(r[f]["reasons"]))])
@@ -236,8 +255,8 @@ def main():
             print(f"  FAIL: {p}")
         print("wrote quality_tier1_by_company.csv · RECONCILIATION FAILED")
         raise SystemExit(1)
-    print("  PASS: every factor row sums to the universe; every reason block sums "
-          "to its state count; NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
+    print("  PASS: every factor row sums to the universe; every reason block sums to its "
+          "state count; NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
     print("wrote quality_tier1_by_company.csv · read-only, nothing written to the database")
 
 
