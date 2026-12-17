@@ -11,7 +11,9 @@ from datetime import date
 from decimal import Decimal
 
 ECONOMIC_KEY = ("taxonomy", "tag", "unit", "period_start", "period_end", "dimension_key")
+
 INSTANT_TAGS = frozenset({
+    # original
     "CashAndCashEquivalentsAtCarryingValue", "LongTermDebtNoncurrent", "LongTermDebtCurrent",
     "DebtCurrent", "OperatingLeaseLiability", "AccountsReceivableNetCurrent", "InventoryNet",
     "AssetsCurrent", "LiabilitiesCurrent", "StockholdersEquity",
@@ -19,7 +21,17 @@ INSTANT_TAGS = frozenset({
     "EntityCommonStockSharesOutstanding",   # dei cover page — no period_start by design
     "ContractWithCustomerLiabilityCurrent", "ContractWithCustomerLiabilityNoncurrent",
     "RevenueRemainingPerformanceObligation",
+    # quality instants (added 17 Dec)
+    "Assets", "AccountsPayableCurrent", "PropertyPlantAndEquipmentNet",
+    # survival instants (added 17 Dec)
+    "ShortTermInvestments", "MarketableSecuritiesCurrent",
+    "RestrictedCashAndCashEquivalentsAtCarryingValue",
+    "ShortTermBorrowings", "LongTermDebt", "ConvertibleDebt", "ConvertibleNotesPayable",
+    "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent",
+    "RestrictedCashCurrent", "RestrictedCashNoncurrent",
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
 })
+
 QUARTER = (75, 120)
 DUR_CLASSES = (QUARTER, (165, 210), (245, 295), (350, 380))
 
