@@ -63,13 +63,16 @@ def test_empty_company_everything_unknown():
 
 # ---- regression 1: extreme accruals suppressed, raw preserved ----
 def test_regression_1_extreme_accruals_suppressed_raw_preserved():
+    # Two NI annuals (2024, 2025) so two fiscal-year-ends exist and assets average 9.
     rows = ttm(Q.NI, 100, 75, 75) + ttm(Q.OCF, -50, -37, -37)
     rows += [inst(Q.ASSETS, 10, "2025-12-31"), inst(Q.ASSETS, 8, "2024-12-31", "2025-02-20", "K0")]
-    a = Q.accruals(fs(rows))                       # (100 - -50) / 9 = 16.7
+    rows += annual_hist(Q.NI, [60, 80, 90])
+    a = Q.accruals(fs(rows))                       # (100 - -50) / 9 = 16.7 > 1.0
     assert a.state == "UNKNOWN" and a.value is None
     assert "IMPLAUSIBLE_MAGNITUDE" in a.flags
     assert a.calculation_valid is True and abs(a.raw_value - 150 / 9) < 1e-9
-    assert a.evidence["ni"]["accession"] and a.evidence["average_assets"] == 9
+    assert a.evidence["average_assets"] == 9
+    assert a.evidence["ni"]["accession"]
     d = a.to_dict()
     assert d["interpretation_status"] == "UNKNOWN" and d["reason"] == "IMPLAUSIBLE_MAGNITUDE"
 
@@ -130,15 +133,17 @@ def test_regression_3_near_zero_cfo_never_valid_sbc_band():
     s = Q.sbc_burden(fs(base(sbc=50, rev=1000, cfo=-20)))
     assert s["cfo"].value is None and s["cfo"].state == "PARTIAL" and s["cfo"].band == "NONE"
     assert "RATIO_SUPPRESSED_CFO_NOT_POSITIVE_OR_NEAR_ZERO" in s["cfo"].flags
-    s2 = Q.sbc_burden(fs(base(sbc=50, rev=10_000_000, cfo=500_000)))   # above 1%, below $1M
+    # Real-world magnitudes: above the 1% test but below the $1M floor.
+    s2 = Q.sbc_burden(fs(base(sbc=50_000_000, rev=10_000_000_000, cfo=500_000)))
     assert s2["cfo"].value is None and "CFO_BELOW_MEANINGFUL_FLOOR" in s2["cfo"].flags
     assert s2["cfo"].evidence["threshold_usd"] == 1_000_000
     assert s2["cfo"].evidence["raw_denominator"] == 500_000
-    assert s2["revenue"].value == 50 / 10_000_000      # revenue ratio unaffected
+    assert abs(s2["revenue"].value - 50_000_000 / 10_000_000_000) < 1e-9
 
 
 def test_sbc_bands():
-    s = Q.sbc_burden(fs(base(sbc=250, rev=1000, cfo=1000)))
+    # Magnitudes in dollars: cfo must clear the $1M floor for a band to exist.
+    s = Q.sbc_burden(fs(base(sbc=250_000_000, rev=1_000_000_000, cfo=1_000_000_000)))
     assert s["revenue"].band == "HIGH" and s["cfo"].band == "WATCH"
 
 
@@ -148,9 +153,10 @@ def test_sbc_absent_is_unknown_never_zero():
 
 
 def test_sbc_cfo_without_revenue_is_computed_but_partial():
-    rows = [r for r in base(cfo=1000) if r["tag"] not in Q.REV_TAGS]
+    # cfo above the $1M floor so the ratio is computed; revenue absent skips the near-zero test.
+    rows = [r for r in base(sbc=50_000_000, cfo=1_000_000_000) if r["tag"] not in Q.REV_TAGS]
     s = Q.sbc_burden(fs(rows))
-    assert s["cfo"].state == "PARTIAL" and abs(s["cfo"].value - 50 / 1000) < 1e-9
+    assert s["cfo"].state == "PARTIAL" and abs(s["cfo"].value - 0.05) < 1e-9
     assert "near-zero" in s["cfo"].reasons[0]
 
 
