@@ -7,18 +7,28 @@ a REPORTED zero clears; an ABSENT tag is UNKNOWN.
 Everything is read as of an evaluation date; later filings are invisible.
 
 Client decisions embedded (15-16 Dec):
-  * 1.5x share discontinuity: OFF for within-filing multi-year comparisons
-    (flag EXTREME_DILUTION_REVIEW instead); ON for 1-year and post-filing.
-  * Current 1-year dilution uses quarterly YoY basic weighted-average shares,
-    labelled weighted_average_basic_quarterly_yoy; annual and period-end
-    figures reported alongside, never silently substituted.
-  * Net debt is DESCRIPTIVE ONLY: it never triggers. Complete measurement ->
-    CLEARED (measurement complete, not 'no risk'); incomplete -> UNKNOWN
-    carrying a lower bound that may never clear.
-  * $1M liquidity floor gates ratio DISPLAY only; a dollar shortfall above
-    liquidity triggers regardless, so suppression cannot hide a trigger.
-  * Severity is a band field (NONE/WATCH/HIGH/SEVERE/VERIFY). A warning never
-    escalates to TRIGGERED on its own.
+  1.5x share discontinuity: OFF for within-filing multi-year comparisons
+  (flag EXTREME_DILUTION_REVIEW instead); ON for 1-year and post-filing.
+  Current 1-year dilution uses quarterly YoY basic weighted-average shares,
+  labelled weighted_average_basic_quarterly_yoy; annual and period-end
+  figures reported alongside, never silently substituted.
+  Net debt is DESCRIPTIVE ONLY: it never triggers. Complete measurement ->
+  CLEARED (measurement complete, not 'no risk'); incomplete -> UNKNOWN
+  carrying a lower bound that may never clear.
+  $1M liquidity floor gates ratio DISPLAY only; a dollar shortfall above
+  liquidity triggers regardless, so suppression cannot hide a trigger.
+  Severity is a band field (NONE/WATCH/HIGH/SEVERE/VERIFY). A warning never
+  escalates to TRIGGERED on its own.
+
+PIT selection amendment (17 Dec, requires client sign-off):
+  Form precedence. A periodic report (10-K/10-Q family) outranks an 8-K,
+  which outranks everything else including DEF 14A. Within a tier, latest
+  filing wins. Reason: DEF 14A pay-versus-performance tables re-tag
+  NetIncomeLoss, sometimes at 1000x scale (JAKK 0001185185-26-001465,
+  HPK 0001437749-26-014193), and a later proxy was displacing the audited
+  10-K figure for the same fiscal year. Rows without a form are tier 3,
+  so readers that do not select `form` behave exactly as before.
+
 STRICT_MINOR_DEBT_COMPONENTS is deliberately absent: the lower-bound method
 replaced it, and a flag that could silently mean 'missing is zero' must not
 exist in this file.
@@ -80,6 +90,20 @@ YTD = (75, 295)
 YTD_START_TOLERANCE_DAYS = 7
 YTD_LENGTH_TOLERANCE_DAYS = 7   # 52/53-week years start within days of the prior year end
 
+# ---- form precedence (PIT amendment, 17 Dec) ----------------------------
+TIER1_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A",
+                         "10-Q", "10-Q/A", "10-QT", "10-QT/A"})
+TIER2_FORMS = frozenset({"8-K", "8-K/A"})
+
+
+def form_tier(form):
+    f = str(form or "").strip().upper()
+    if f in TIER1_FORMS:
+        return 1
+    if f in TIER2_FORMS:
+        return 2
+    return 3
+
 
 def _d(s):
     y, m, dd = map(int, str(s or "")[:10].split("-"))
@@ -122,6 +146,8 @@ class Obs:
     period_end: str
     accession: str
     filed_at: str
+    form: str = ""
+    tier: int = 3
 
     def days(self):
         if not self.period_start:
@@ -132,9 +158,11 @@ class Obs:
 class FactSet:
     """Point-in-time view of raw facts.
 
-    Latest filing wins per economic period. Ignores dimensioned facts, rows
-    filed after the as-of date, and rows whose period end is implausibly far
-    after their own filing (the 2034-dated cover-page class of typo).
+    Winner per economic period: lowest form tier first (periodic report, then
+    8-K, then everything else incl. DEF 14A), then latest filing. A later proxy
+    never displaces an earlier 10-K. Ignores dimensioned facts, rows filed after
+    the as-of date, and rows whose period end is implausibly far after their own
+    filing (the 2034-dated cover-page class of typo).
     """
 
     def __init__(self, rows, asof):
@@ -149,19 +177,27 @@ class FactSet:
                 continue
             o = Obs(r["tag"], r.get("unit") or "USD", _dec(r["value"]),
                     r.get("period_start"), r["period_end"],
-                    r.get("accession"), str(r["filed_at"]))
+                    r.get("accession"), str(r["filed_at"]),
+                    str(r.get("form") or "").strip(), form_tier(r.get("form")))
             k = (o.tag, o.unit, str(o.period_start), o.period_end)
             cur = best.get(k)
-            # latest filing wins; same filing and same period with different values is resolved by
+            # lower form tier wins outright; within a tier, latest filing wins.
+            # same filing and same period with different values is resolved by
             # value, never by arrival order (shuffle-invariant)
-            if cur is None or (o.filed_at, str(o.accession), str(o.value)) > (cur.filed_at, str(cur.accession), str(cur.value)):
+            if cur is None:
+                best[k] = o
+            elif o.tier < cur.tier:
+                best[k] = o
+            elif o.tier == cur.tier and (o.filed_at, str(o.accession), str(o.value)) > (
+                    cur.filed_at, str(cur.accession), str(cur.value)):
                 best[k] = o
         self._obs = list(best.values())
 
     def _cand(self, tag, unit=None):
         out = [o for o in self._obs if o.tag == tag and (unit is None or o.unit == unit)]
         # full key, so the result never depends on the order rows arrived in
-        return sorted(out, key=lambda o: (o.period_end, str(o.period_start), o.unit, o.filed_at, str(o.accession)))
+        return sorted(out, key=lambda o: (o.period_end, str(o.period_start), o.unit,
+                                          o.filed_at, str(o.accession)))
 
     def instant(self, tag, unit=None):
         """Latest instant observation. unit=None accepts any unit (callers
@@ -206,7 +242,8 @@ class FactSet:
         p = min(prior, key=lambda o: (abs((_d(o.period_start) - _d(a.period_start)).days)
                                       + abs(o.days() - y.days()), -_d(o.period_end).toordinal()))
         val = a.value + y.value - p.value
-        return Obs(tag, unit, val, y.period_start, y.period_end, y.accession, y.filed_at), None, [a, y, p]
+        return Obs(tag, unit, val, y.period_start, y.period_end, y.accession, y.filed_at,
+                   y.form, y.tier), None, [a, y, p]
 
     def age(self, o):
         return (_d(self.asof) - _d(o.period_end)).days
