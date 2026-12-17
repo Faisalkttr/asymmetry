@@ -293,7 +293,14 @@ def sbc_burden(fs):
         out["cfo"] = _unknown(r3 or ["operating cash flow absent"], sbc_value=sbc.value)
     else:
         near = rev is not None and rev.value > 0 and cfo.value < rev.value * Decimal(str(NEAR_ZERO_FRACTION))
-        if cfo.value <= 0 or near:
+        if cfo.value > 0 and not near and (rev is None or rev.value <= 0):
+            # near-zero test cannot be run without revenue: compute, but restricted
+            v = sbc.value / cfo.value
+            band = "HIGH" if v > Decimal(str(SBC_CFO_HIGH)) else "WATCH" if v > Decimal(str(SBC_CFO_WATCH)) else "NONE"
+            out["cfo"] = QState("PARTIAL", _num(v), band=band,
+                                reasons=["revenue absent: near-zero CFO test skipped"],
+                                evidence=dict(sbc=_src(sbc), cfo=_src(cfo)))
+        elif cfo.value <= 0 or near:
             out["cfo"] = QState("PARTIAL", None, flags=["RATIO_SUPPRESSED_CFO_NOT_POSITIVE_OR_NEAR_ZERO"],
                                 evidence=dict(sbc_value=sbc.value, cfo_value=cfo.value, sbc=_src(sbc)))
         else:

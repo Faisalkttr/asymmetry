@@ -77,6 +77,7 @@ FUTURE_DATE_TOLERANCE_DAYS = 45
 QUARTER = (75, 120)
 ANNUAL = (350, 380)
 YTD = (75, 295)
+YTD_START_TOLERANCE_DAYS = 7   # 52/53-week years start within days of the prior year end
 
 
 def _d(s):
@@ -175,11 +176,16 @@ class FactSet:
         if not annual:
             return None, "no_annual", []
         a = annual[-1]
+        # Current YTD = cumulative since the fiscal year began: it STARTS right after the annual
+        # period ended. A 10-Q also reports the discrete quarter (same end date, shorter span);
+        # that is never a YTD, and picking it depended on row order.
+        a_end = _d(a.period_end)
         ytd = [o for o in obs if o.days() and YTD[0] <= o.days() <= YTD[1]
-               and o.period_end > a.period_end and o.period_start > a.period_start]
+               and o.period_end > a.period_end and o.period_start > a.period_start
+               and 0 <= (_d(o.period_start) - a_end).days <= YTD_START_TOLERANCE_DAYS + 1]
         if not ytd:
             return a, None, [a]
-        y = ytd[-1]
+        y = max(ytd, key=lambda o: (o.period_end, o.days()))
         prior = [o for o in obs if o.period_start == a.period_start
                  and o.days() == y.days() and o.period_end < a.period_end]
         if not prior:

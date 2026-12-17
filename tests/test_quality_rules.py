@@ -171,3 +171,26 @@ def test_point_in_time_later_filing_invisible():
     late = [dict(r, filed_at="2027-01-01") for r in base(sbc=999)]
     out = Q.sbc_burden(FactSet(rows + late, ASOF))
     assert out["revenue"].value == 0.05
+
+
+def _ni_rows(order_flip):
+    rows = [dur(Q.NI, 100, "2025-01-01", "2025-12-31", "2026-02-20", "K"),
+            dur(Q.NI, 70, "2026-01-01", "2026-09-30", "2026-11-01", "Q3"),      # 9-month YTD
+            dur(Q.NI, 30, "2026-07-01", "2026-09-30", "2026-11-01", "Q3"),      # discrete Q3, same end
+            dur(Q.NI, 60, "2025-01-01", "2025-09-30", "2025-11-01", "Q3P"),
+            dur(Q.NI, 25, "2025-07-01", "2025-09-30", "2025-11-01", "Q3P")]
+    return rows[:1] + rows[3:] + ([rows[2], rows[1]] if order_flip else [rows[1], rows[2]])
+
+
+def test_ttm_ignores_discrete_quarter_whatever_the_row_order():
+    for flip in (False, True):
+        o, why, parts = FactSet(_ni_rows(flip), ASOF).ttm(Q.NI)
+        assert why is None and float(o.value) == 110.0, (flip, why)      # 100 + 70 - 60
+        assert [p.period_start for p in parts] == ["2025-01-01", "2026-01-01", "2025-01-01"]
+
+
+def test_sbc_cfo_without_revenue_is_computed_but_partial():
+    rows = [r for r in base() if r["tag"] not in Q.REV_TAGS]
+    s = Q.sbc_burden(fs(rows))
+    assert s["cfo"].state == "PARTIAL" and abs(s["cfo"].value - 50 / 130) < 1e-9
+    assert "near-zero" in s["cfo"].reasons[0]

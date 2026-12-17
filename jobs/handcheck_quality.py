@@ -52,10 +52,12 @@ def ttm(rs, tag):
     if not ann:
         return None, "no annual"
     a = ann[-1]
-    ytd = [r for r in xs if 75 <= span(r) <= 295 and r["period_end"] > a["period_end"] and r["period_start"] > a["period_start"]]
+    # cumulative YTD starts right after the annual period ended (a discrete quarter does not)
+    ytd = [r for r in xs if 75 <= span(r) <= 295 and r["period_end"] > a["period_end"]
+           and 0 <= (r["period_start"] - a["period_end"]).days <= 8]
     if not ytd:
         return (float(a["value"]), [a]), "annual only"
-    y = ytd[-1]
+    y = max(ytd, key=lambda r: (r["period_end"], span(r)))
     pr = [r for r in xs if r["period_start"] == a["period_start"] and span(r) == span(y) and r["period_end"] < a["period_end"]]
     if not pr:
         return None, "prior YTD missing"
@@ -99,7 +101,7 @@ def main():
             if res is not None:
                 rev = show(tag, res, why, cik); break
         else:
-            print("  revenue: UNKNOWN (no revenue concept)")
+            print("  revenue: UNKNOWN (no revenue concept yields a TTM; see lines above)")
         fy = sorted({r["period_end"] for r in rs if r["tag"] == Q.NI and r["period_start"] and 350 <= span(r) <= 380})[-2:]
         assets = {pe: next((float(r["value"]) for r in rs if r["tag"] == Q.ASSETS and not r["period_start"] and r["period_end"] == pe), None) for pe in fy}
         a_ok = [x for x in assets.values() if x]
@@ -116,8 +118,8 @@ def main():
             ind["operating_margin"] = v[Q.EBIT] / rev
         if v[Q.SBC] is not None and rev:
             ind["sbc_revenue"] = v[Q.SBC] / rev
-        if v[Q.SBC] is not None and v[Q.OCF] and v[Q.OCF] > 0 and rev and v[Q.OCF] >= 0.01 * rev:
-            ind["sbc_cfo"] = v[Q.SBC] / v[Q.OCF]
+        if v[Q.SBC] is not None and v[Q.OCF] and v[Q.OCF] > 0 and (not rev or v[Q.OCF] >= 0.01 * rev):
+            ind["sbc_cfo"] = v[Q.SBC] / v[Q.OCF]      # revenue absent -> computed, engine marks PARTIAL
         eng = Q.evaluate_tier1(FactSet(raw, ASOF), t)
         emap = {"accruals": "accruals", "cfo_conversion": "cfo_conversion", "fcf_conversion": "fcf_conversion",
                 "operating_margin": "operating_margin_current", "sbc_revenue": "sbc_revenue", "sbc_cfo": "sbc_cfo"}
