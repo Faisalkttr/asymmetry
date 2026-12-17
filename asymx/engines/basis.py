@@ -10,12 +10,18 @@ Safeguard 1  absolute-value ratio, explicit sign-reversal and zero-change handli
 Safeguard 2  per-observation dependency resolution, never company-wide suppression.
 Safeguard 3  verification states; a conflict is never resolved by newest accession.
 
+COMPARISON SCOPE (18 Dec): within an economic key, only the lowest form tier
+present is compared — the tier form precedence would select from. A DEF 14A
+pay-versus-performance row that the engine can never select is not a dependency
+of any calculation and must not create a blocking discontinuity. Proven case:
+HPK 95,069,000 (10-K) vs 95,069,000,000 (DEF 14A 0001437749-26-014193), ratio 1000.
+Tier-1 vs tier-1 restatements (ALOY, GYRE) still block.
+
 PIT: only observations filed on or before the as-of date are considered. A later
 filing cannot retroactively invalidate an earlier evaluation.
 
-Determinism: observations are sorted by (filed_at, accession, value) before
-pairing and entries are emitted in key order, so shuffled input gives identical
-output.
+Determinism: observations sorted by (filed_at, accession, value) before pairing;
+entries emitted in key order. Shuffled input gives identical output.
 
 No new ingestion, no storage. Reads the same raw rows the engine already reads.
 """
@@ -27,6 +33,11 @@ POLICY_VERSION = "quality-v1.1"
 RATIO_THRESHOLD = Decimal("1.5")        # PROVISIONAL_UNVALIDATED (client approved)
 MATERIALITY_USD = Decimal("100000")     # DEVELOPER PROPOSAL — not yet client-approved
 UNITS_SCANNED = ("USD",)                # Tier 1 consumes USD facts only
+
+# Must mirror asymx.pit / survival_rules. tests/test_basis_form_scope.py asserts agreement.
+TIER1_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A",
+                         "10-Q", "10-Q/A", "10-QT", "10-QT/A"})
+TIER2_FORMS = frozenset({"8-K", "8-K/A"})
 
 UNVERIFIED = "UNVERIFIED_DISCONTINUITY"
 VERIFIED_RESTATEMENT = "VERIFIED_RESTATEMENT"
@@ -53,7 +64,18 @@ REASON_BOUNDARY = "ENTITY_CHANGE_BOUNDARY_CROSSED"
 #   VERIFIED_TAGGING_ERROR       -> exclude_accessions: [accession, ...]
 #   VERIFIED_PRESENTATION_CHANGE -> exclude_accessions: [accession, ...]
 # Every entry must carry "evidence": accession(s) and the note that settled it.
+# A restatement is declared PER PERIOD; a calculation unblocks only when every leg
+# it uses sits on the declared basis.
 VERIFICATIONS: dict = {}
+
+
+def form_tier(r):
+    f = str(r.get("form") or "").strip()
+    if f in TIER1_FORMS:
+        return 1
+    if f in TIER2_FORMS:
+        return 2
+    return 3
 
 
 def _dec(v):
@@ -108,13 +130,16 @@ class Entry:
     filed_dates: list = field(default_factory=list)
     status: str = UNVERIFIED
     verification: dict = field(default_factory=dict)
+    compared_tier: int = 1
+    forms: list = field(default_factory=list)
 
     def to_dict(self):
         return dict(cik=self.cik, tag=self.tag, unit=self.unit,
                     period_start=self.period_start, period_end=self.period_end,
                     dimension_key=self.dimension_key, kinds=list(self.kinds),
                     pairs=list(self.pairs), filed_dates=list(self.filed_dates),
-                    verification_status=self.status, verification=dict(self.verification))
+                    verification_status=self.status, verification=dict(self.verification),
+                    compared_tier=self.compared_tier, forms=list(self.forms))
 
 
 class BasisRegistry:
@@ -166,7 +191,8 @@ class BasisRegistry:
 
 
 def scan(rows, asof, materiality=MATERIALITY_USD, verifications=None):
-    """Detect same-period discontinuities among observations visible at `asof`."""
+    """Detect same-period discontinuities among observations visible at `asof`,
+    comparing only within the form tier the engine would select from."""
     ver = VERIFICATIONS if verifications is None else verifications
     asof_s = _s(asof)
     groups = {}
@@ -183,9 +209,13 @@ def scan(rows, asof, materiality=MATERIALITY_USD, verifications=None):
 
     entries = []
     for key in sorted(groups):                  # deterministic entry order
-        obs = sorted(groups[key],
-                     key=lambda r: (_s(r["filed_at"]), _key(r.get("accession")),
-                                    str(_dec(r["value"]))))
+        all_obs = sorted(groups[key],
+                         key=lambda r: (_s(r["filed_at"]), _key(r.get("accession")),
+                                        str(_dec(r["value"]))))
+        # Comparison scope = selection scope. A form the engine can never select
+        # is not a dependency, so it cannot create a blocking discontinuity.
+        tmin = min(form_tier(r) for r in all_obs)
+        obs = [r for r in all_obs if form_tier(r) == tmin]
         if len(obs) < 2:
             continue
         cik, taxonomy, tag, unit, ps, pe, dim = key
@@ -208,11 +238,14 @@ def scan(rows, asof, materiality=MATERIALITY_USD, verifications=None):
                     value_1=float(_dec(a["value"])), value_2=float(_dec(b["value"])),
                     accession_1=_key(a.get("accession")), accession_2=_key(b.get("accession")),
                     filed_1=_s(a["filed_at"]), filed_2=_s(b["filed_at"]),
+                    form_1=_key(a.get("form")), form_2=_key(b.get("form")),
                     ratio=float(ratio) if ratio is not None else None, kind=kind))
         if not kinds:
             continue
         entries.append(Entry(cik=cik, tag=tag, unit=unit, period_start=ps, period_end=pe,
                              dimension_key=dim, kinds=sorted(kinds), pairs=pairs[:6],
                              filed_dates=sorted({_s(r["filed_at"]) for r in usable}),
-                             status=status, verification=dict(v)))
+                             status=status, verification=dict(v),
+                             compared_tier=tmin,
+                             forms=sorted({_key(r.get("form")) for r in usable})))
     return BasisRegistry(entries)
