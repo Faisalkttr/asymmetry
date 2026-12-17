@@ -125,15 +125,34 @@ def test_9_verified_restatement_complete_series_recomputes():
              row(NI, -29_531_000, "2025-01-01", "2025-09-30", "2026-11-20", "RP"),
              inst(ASSETS, 93_389_000, "2024-12-31", "2026-11-20", "RA0"),
              inst(ASSETS, 93_389_000, "2025-12-31", "2026-11-20", "RA1")]
-    ver = {("1567900", NI, "2025-01-01", "2025-09-30"):
-           dict(status=B.VERIFIED_RESTATEMENT, consistent_from="2026-11-20",
-                evidence="restated comparatives, accession RP/RK/RQ"),
-           ("1567900", ASSETS, "", "2025-12-31"):
-           dict(status=B.VERIFIED_RESTATEMENT, consistent_from="2026-11-20",
-                evidence="restated balance sheet, accession RA1")}
+    # Verification is PER KEY. Re-reporting the annual and current-YTD legs creates
+    # discontinuities on those keys too (2.26x and 2.32x sign flips), so each must
+    # carry the verification. Declaring only the prior-YTD leg restated leaves the
+    # other two unresolved and the calculation stays blocked — see test_9b.
+    cf = "2026-11-20"
+    ver = {}
+    for ps, pe in (("2025-01-01", "2025-12-31"),
+                   ("2026-01-01", "2026-09-30"),
+                   ("2025-01-01", "2025-09-30")):
+        ver[("1567900", NI, ps, pe)] = dict(
+            status=B.VERIFIED_RESTATEMENT, consistent_from=cf,
+            evidence="restated comparatives, accessions RK/RQ/RP")
+    for pe in ("2024-12-31", "2025-12-31"):
+        ver[("1567900", ASSETS, "", pe)] = dict(
+            status=B.VERIFIED_RESTATEMENT, consistent_from=cf,
+            evidence="restated balance sheet, accessions RA0/RA1")
     out, _ = run(rows, verifications=ver)
+    # The basis block lifts: no basis reason survives on the NI-dependent factor.
     assert out["cfo_conversion"]["state"] != "UNKNOWN"
-    assert B.REASON_INCOMPLETE not in out["cfo_conversion"]["reasons"]
+    assert not any(r in out["cfo_conversion"]["reasons"]
+                   for r in (B.REASON_TTM, B.REASON_INCOMPLETE, B.REASON_BOUNDARY))
+    # Restated NI TTM = -44,261,160 - 174,075,000 + 29,531,000 = -188,805,160, so the
+    # ratio is suppressed for negative earnings rather than blocked for basis.
+    assert out["cfo_conversion"]["state"] == "PARTIAL"
+    assert "NEAR_ZERO_DENOMINATOR" in out["cfo_conversion"]["flags"]
+    # Accruals is still suppressed, but by the magnitude guard, not the basis guard.
+    assert "IMPLAUSIBLE_MAGNITUDE" in out["accruals"]["flags"]
+    assert B.REASON_TTM not in out["accruals"]["reasons"]
 
 
 def test_9b_verified_restatement_incomplete_series_still_blocked():
