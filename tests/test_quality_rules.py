@@ -133,12 +133,22 @@ def test_regression_3_near_zero_cfo_never_valid_sbc_band():
     s = Q.sbc_burden(fs(base(sbc=50, rev=1000, cfo=-20)))
     assert s["cfo"].value is None and s["cfo"].state == "PARTIAL" and s["cfo"].band == "NONE"
     assert "RATIO_SUPPRESSED_CFO_NOT_POSITIVE_OR_NEAR_ZERO" in s["cfo"].flags
-    # Real-world magnitudes: above the 1% test but below the $1M floor.
-    s2 = Q.sbc_burden(fs(base(sbc=50_000_000, rev=10_000_000_000, cfo=500_000)))
-    assert s2["cfo"].value is None and "CFO_BELOW_MEANINGFUL_FLOOR" in s2["cfo"].flags
+    # Isolate the $1M floor: 1% of 20M revenue = 200K, so CFO 500K is above the
+    # 1% test but below the meaningfulness floor. Only the floor may bind here.
+    s2 = Q.sbc_burden(fs(base(sbc=2_000_000, rev=20_000_000, cfo=500_000)))
+    assert s2["cfo"].value is None and s2["cfo"].state == "PARTIAL"
+    assert "CFO_BELOW_MEANINGFUL_FLOOR" in s2["cfo"].flags
+    assert "NEAR_ZERO_DENOMINATOR" in s2["cfo"].flags
     assert s2["cfo"].evidence["threshold_usd"] == 1_000_000
+    assert s2["cfo"].evidence["threshold_pct_of_revenue"] == 200_000
     assert s2["cfo"].evidence["raw_denominator"] == 500_000
-    assert abs(s2["revenue"].value - 50_000_000 / 10_000_000_000) < 1e-9
+    assert s2["cfo"].raw_value == 4.0                 # raw preserved, interpretation suppressed
+    assert abs(s2["revenue"].value - 0.10) < 1e-9     # revenue ratio unaffected by the CFO floor
+    # The 1% test still binds on its own: CFO above $1M but under 1% of revenue.
+    s3 = Q.sbc_burden(fs(base(sbc=50_000_000, rev=10_000_000_000, cfo=50_000_000)))
+    assert s3["cfo"].value is None
+    assert "CFO_BELOW_MEANINGFUL_FLOOR" not in s3["cfo"].flags
+    assert "RATIO_SUPPRESSED_CFO_NOT_POSITIVE_OR_NEAR_ZERO" in s3["cfo"].flags
 
 
 def test_sbc_bands():
