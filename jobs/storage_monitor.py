@@ -44,6 +44,11 @@ def main():
     s = snapshot()
     print(f"DB {storage_guard.describe(s['db_bytes'])} · capacity {CAPACITY_BYTES/1e6:,.0f} MB = {s['pct']}%  "
           f"-> {s['action_level']}")
+    u = storage_guard.usage(s["db_bytes"], storage_guard.neon_reading())
+    print(f"D7 StorageUsage = max(Neon, PostgreSQL): {u['bytes']/1e6:,.1f} MB governed by {u['source']}; "
+          f"headroom to {storage_guard.SUSPEND_BULK_BYTES/1e6:,.0f} MB: "
+          f"{storage_guard.headroom(u)/1e6:,.1f} MB"
+          + ("" if u["neon_supplied"] else " (no Neon reading supplied: set NEON_LOGICAL_SIZE_BYTES)"))
     print(f"{'table':<24}{'heap MiB':>9}{'index MiB':>10}{'toast MiB':>10}"
           f"{'total MiB':>10}{'rows':>12}")
     for t in s["per_table"][:14]:

@@ -98,3 +98,48 @@ def test_quality_tags_only_last_five_years():
         {"end": "2015-12-31", "val": 4, "filed": "2016-02-01", "accn": "B"}]}}}}}
     rows = sec.raw_fact_rows("1", cf, today=date(2026, 12, 16))["rows"]
     assert [r["period_end"] for r in rows] == ["2025-12-31"]
+
+
+# ---- D7: StorageUsage = max(Neon, PostgreSQL) ------------------------------------------------
+def test_d7_larger_reading_governs():
+    u = g.usage(822_200_000, 846_300_000)
+    assert u["bytes"] == 846_300_000 and u["source"] == "NEON"
+    assert g.headroom(u) == 3_700_000                      # the client's measured 3.7 MB
+    u2 = g.usage(860_000_000, 846_300_000)
+    assert u2["bytes"] == 860_000_000 and u2["source"] == "POSTGRESQL"
+
+
+def test_d7_no_neon_reading_is_labelled_not_assumed_safe():
+    u = g.usage(822_200_000)
+    assert u["source"] == "POSTGRESQL_ONLY" and not u["neon_supplied"]
+
+
+def test_d7_check_blocks_on_neon_figure_when_postgres_is_under(monkeypatch, capsys):
+    monkeypatch.setattr(g, "db_bytes", lambda dsn: 822_200_000)
+    env = {"NEON_LOGICAL_SIZE_BYTES": "851,000,000"}
+    assert g.check("x", "bulk", "promotions", env=env) is False
+    out = capsys.readouterr().out
+    assert "governing: NEON" in out and "Nothing deleted" in out
+    assert g.check("x", "bulk", "promotions", env={}) is True       # same DB, no reading
+    assert "POSTGRESQL_ONLY" in capsys.readouterr().out
+
+
+def test_d7_exception_purpose_still_stops_at_850_on_neon_figure(monkeypatch):
+    monkeypatch.setattr(g, "db_bytes", lambda dsn: 801_000_000)
+    assert g.check("x", "exception", env={"NEON_LOGICAL_SIZE_BYTES": "849000000"}) is True
+    assert g.check("x", "exception", env={"NEON_LOGICAL_SIZE_BYTES": "850000000"}) is False
+
+
+def test_d7_malformed_reading_fails_loudly_not_silently_ignored():
+    import pytest
+    for bad in ("abc", "0", "-5"):
+        with pytest.raises(ValueError):
+            g.neon_reading({"NEON_LOGICAL_SIZE_BYTES": bad})
+    assert g.neon_reading({}) is None and g.neon_reading({"NEON_LOGICAL_SIZE_BYTES": " "}) is None
+
+
+def test_d7_workflows_that_grow_the_db_receive_the_neon_reading():
+    import glob
+    for f in ("daily", "backfill_survival_tags", "backfill_quality_tags", "storage_monitor"):
+        s = open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", f + ".yml")).read()
+        assert "NEON_LOGICAL_SIZE_BYTES: ${{ vars.NEON_LOGICAL_SIZE_BYTES }}" in s, f

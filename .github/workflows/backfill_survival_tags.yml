@@ -6,6 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      NEON_LOGICAL_SIZE_BYTES: ${{ vars.NEON_LOGICAL_SIZE_BYTES }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

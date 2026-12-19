@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      NEON_LOGICAL_SIZE_BYTES: ${{ vars.NEON_LOGICAL_SIZE_BYTES }}
       ALLOW_MACRO_INGEST: ${{ vars.ALLOW_MACRO_INGEST }}
     timeout-minutes: 180
     steps:

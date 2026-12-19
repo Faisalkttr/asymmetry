@@ -53,14 +53,58 @@ def allowed(db_b, purpose):
     return db_b < _limit(purpose)
 
 
-def check(dsn, purpose, what=""):
-    """Returns True when growth is allowed. Always prints one line with bytes, MB, MiB, time."""
-    b = db_bytes(dsn)
+def neon_reading(env=None):
+    """Neon's own logical-size figure, as read from the Console and supplied by a person in
+    NEON_LOGICAL_SIZE_BYTES (decimal bytes). None if not supplied. A malformed or non-positive
+    value raises: silently ignoring it would let the guard run on the smaller figure."""
+    e = os.environ if env is None else env
+    raw = (e.get("NEON_LOGICAL_SIZE_BYTES") or "").strip().replace(",", "")
+    if not raw:
+        return None
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ValueError(f"NEON_LOGICAL_SIZE_BYTES is not an integer byte count: {raw!r}")
+    if v <= 0:
+        raise ValueError(f"NEON_LOGICAL_SIZE_BYTES must be positive, got {v}")
+    return v
+
+
+def usage(pg_bytes, neon_bytes=None):
+    """D7 (client, 19 Dec): StorageUsage = max(Neon-reported, PostgreSQL-reported). The two
+    measure different things and the larger governs every limit. With no Neon reading the
+    PostgreSQL figure alone is used and the result says so, never implying both were checked."""
+    pg = int(pg_bytes)
+    if neon_bytes is None:
+        return dict(bytes=pg, source="POSTGRESQL_ONLY", pg_bytes=pg, neon_bytes=None,
+                    neon_supplied=False)
+    nb = int(neon_bytes)
+    return dict(bytes=max(pg, nb), source="NEON" if nb > pg else "POSTGRESQL",
+                pg_bytes=pg, neon_bytes=nb, neon_supplied=True)
+
+
+def headroom(u, purpose="bulk"):
+    return _limit(purpose) - u["bytes"]
+
+
+def check(dsn, purpose, what="", env=None):
+    """Returns True when growth is allowed. Always prints one line with bytes, MB, MiB, time,
+    both readings, which one governs, and the headroom to the limit."""
+    pg = db_bytes(dsn)
+    u = usage(pg, neon_reading(env))
+    b = u["bytes"]
     ok = allowed(b, purpose)
     lim = _limit(purpose)
+    if u["neon_supplied"]:
+        src = (f"governing: {u['source']} (Neon {u['neon_bytes']/1e6:,.1f} MB, "
+               f"PostgreSQL {u['pg_bytes']/1e6:,.1f} MB)")
+    else:
+        src = "governing: POSTGRESQL_ONLY (no Neon reading supplied; Neon may report more)"
+    hr = f"headroom {headroom(u, purpose)/1e6:,.1f} MB"
     if ok:
-        print(f"STORAGE GUARD ok: {what or purpose} · {describe(b)} · limit {lim/1e6:,.0f} MB ({level(b)})")
+        print(f"STORAGE GUARD ok: {what or purpose} · {describe(b)} · limit {lim/1e6:,.0f} MB "
+              f"({level(b)}) · {src} · {hr}")
     else:
         print(f"STORAGE GUARD: {what or purpose} blocked — {describe(b)} >= limit {lim/1e6:,.0f} MB "
-              f"({level(b)}). Nothing deleted; growth refused.")
+              f"({level(b)}) · {src}. Nothing deleted; growth refused.")
     return ok

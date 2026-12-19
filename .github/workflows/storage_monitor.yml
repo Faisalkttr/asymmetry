@@ -8,6 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      NEON_LOGICAL_SIZE_BYTES: ${{ vars.NEON_LOGICAL_SIZE_BYTES }}
       EGRESS_BUDGET_MB: ${{ vars.EGRESS_BUDGET_MB || '50' }}
     timeout-minutes: 10
     steps:

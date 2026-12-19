@@ -43,3 +43,11 @@ For row-level explanations supply `BASELINE_BY_COMPANY` (the 13:55 by-company CS
 "NOT VALIDATED".
 
 Snapshot artifacts are kept 30 days (set at upload).
+
+## Storage rule (D7)
+StorageUsage = max(Neon-reported, PostgreSQL-reported); the larger governs the 800 MB and 850 MB
+lines. Neon's figure cannot be read from a job, so a person copies the Console "logical size" into
+the repository variable `NEON_LOGICAL_SIZE_BYTES` (decimal bytes) before any job that can grow the
+database runs, and refreshes it after each export or ingest. Without it the guard uses PostgreSQL's
+figure alone and prints `POSTGRESQL_ONLY`, so it never implies both were checked. A malformed value
+stops the job. Last measured: Neon 846.3 MB, PostgreSQL 822.2 MB, headroom 3.7 MB to 850 MB.
