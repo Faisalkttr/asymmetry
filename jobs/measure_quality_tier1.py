@@ -185,6 +185,8 @@ def main():
 
     # ---- verification queue aging: every unverified discontinuity, so reviews cannot rot ----
     asof_d = date.fromisoformat(ASOF)
+    from asymx import attribution as AT
+    co_cik = {c["ticker"]: c["cik"] for c in cos}
     queue = []
     for t, reg in sorted(regs.items()):
         for e in reg.entries():
@@ -195,7 +197,8 @@ def main():
             days = (asof_d - date.fromisoformat(first_visible[:10])).days if first_visible else ""
             blocking = any(k != B.FLAG_WARNING_SUB_MATERIAL for k in e.kinds)
             queue.append((t, e.tag, e.period_start or "(instant)", e.period_end, "|".join(e.kinds),
-                          "blocking" if blocking else "warning", first_visible, days))
+                          "blocking" if blocking else "warning", first_visible, days,
+                          "|".join(AT.causes_for(co_cik.get(t, ""), e.tag, e.period_start, e.period_end))))
     nblock = sum(1 for q in queue if q[5] == "blocking")
     print(f"\n=== VERIFICATION QUEUE · UNVERIFIED_DISCONTINUITY: {len(queue)} "
           f"(blocking {nblock}, warnings {len(queue) - nblock}) ===")
@@ -207,7 +210,7 @@ def main():
     with open("quality_tier1_verification_queue.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["ticker", "tag", "period_start", "period_end", "kinds", "blocking",
-                    "first_visible_filed", "days_open"])
+                    "first_visible_filed", "days_open", "attributed_causes"])
         w.writerows(queue)
 
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
