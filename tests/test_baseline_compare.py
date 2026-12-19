@@ -79,3 +79,16 @@ def test_render_fails_on_investigate_or_regression():
     text, bad = BC.render("quality", BC.compare_quality(
         qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE, 500))
     assert bad and "REGRESSION" in text and "FAIL" in text
+
+
+def test_pre_registered_moves_are_listed_and_not_predicted():
+    assert any(m["tickers"] == ["AMSC"] for m in BASE["pre_registered_expected_moves"])
+    text, _ = BC.render("quality", BC.compare_quality(qcur(), B0, BASE, 500), BASE)
+    assert "PRE-REGISTERED" in text and "R3 fiscal-lineage guard" in text
+    # the baseline must carry no predicted basis-count drop
+    assert BASE["quality"]["basis_guard"]["discontinuous_economic_keys"] == 1287
+
+
+def test_report_scale_block_does_not_claim_period_matched_scale():
+    s = open(os.path.join(os.path.dirname(__file__), "..", "jobs", "measure_quality_tier1.py")).read()
+    assert "D6" in s and "NOT yet implemented" in s

@@ -82,10 +82,13 @@ def compare_survival(current, baseline, n):
     return out
 
 
-def render(title, rows):
+def render(title, rows, baseline=None):
     lines = [f"=== BASELINE COMPARISON: {title} ==="]
     for name, verdict, detail in rows:
         lines.append(f"  {verdict:<16} {name}: {detail}")
+    for m in (baseline or {}).get("pre_registered_expected_moves", []):
+        t = ",".join(m["tickers"]) or "run-time"
+        lines.append(f"  PRE-REGISTERED   {m['reason']} [{t}]")
     bad = [r for r in rows if r[1] in BAD]
     exp = sum(1 for r in rows if r[1] == "EXPECTED_MOVE")
     pre = sum(1 for r in rows if r[1] == "PRE_EXISTING")

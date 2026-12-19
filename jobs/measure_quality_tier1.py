@@ -250,6 +250,8 @@ def main():
     for cat in ("revenue", "assets", "revenue_or_assets"):
         print(f"  scale = {cat}: " + ", ".join(sorted(t for t, c in B.SCALE_CATEGORIES.items() if c == cat)))
     print("  scale = TTM revenue (revenue tags) or latest total assets; scale and M per flagged key are listed below.")
+    print("  NOTE: scale here is CURRENT-period TTM revenue / latest assets. The client's period-matched")
+    print("  scale rule (D6) is approved but NOT yet implemented; this block does not claim compliance.")
     print("  fallback: revenue-type tags use revenue scale ONLY; if revenue is missing, M = $100,000")
     print("  (no assets fallback). Only OCF and capex fall back revenue -> assets. $100,000 is the")
     print("  lowest M, so companies without a revenue scale get the strictest blocking floor.")
@@ -296,7 +298,8 @@ def main():
     if bpath:
         from asymx import baseline_compare as BC
         text, cmp_failed = BC.render("quality", BC.compare_quality(
-            counts, (len(flagged), sum(len(r) for r in flagged.values())), BC.load(bpath), n))
+            counts, (len(flagged), sum(len(r) for r in flagged.values())), BC.load(bpath), n),
+            BC.load(bpath))
         print("\n" + text)
 
     problems = self_check(results, counts, rt, n)

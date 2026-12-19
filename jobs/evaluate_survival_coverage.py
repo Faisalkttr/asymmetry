@@ -156,7 +156,7 @@ def main():
     bpath = os.environ.get("COMPARE_BASELINE", "").strip()
     if bpath:
         from asymx import baseline_compare as BC
-        text, cmp_failed = BC.render("survival", BC.compare_survival(stats, BC.load(bpath), n))
+        text, cmp_failed = BC.render("survival", BC.compare_survival(stats, BC.load(bpath), n), BC.load(bpath))
         print("\n" + text)
 
     if not reconciled:

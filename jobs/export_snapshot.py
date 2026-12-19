@@ -22,6 +22,7 @@ def main():
     size = sum(os.path.getsize(os.path.join(out, f)) for f in os.listdir(out))
     print(f"snapshot written to {out}: {meta['facts']['rows']:,} fact rows, "
           f"{meta['companies']['rows']} companies, {size/1e6:.1f} MB on disk")
+    print("ACTION REQUIRED: read the Neon console transfer figure now and record it as the AFTER reading (runbook step 5).")
     print(f"egress estimate: ~{(meta['egress_estimate_bytes'] or 0)/1e6:.1f} MB")
 
 

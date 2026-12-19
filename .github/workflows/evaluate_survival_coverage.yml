@@ -36,6 +36,10 @@ jobs:
           SNAPSHOT_RUN_ID: ${{ inputs.snapshot_run_id }}
           COMPARE_BASELINE: ${{ inputs.compare_baseline && 'tests/baseline_2026-12-17.json' || '' }}
           NEON_DSN: ${{ inputs.snapshot_run_id == '' && secrets.NEON_DSN || '' }}
+      - name: Output sanity (belt and braces; fails if the report is missing or did not reconcile)
+        run: |
+          test -s factor_coverage_report.txt
+          grep -q "RECONCILIATION: PASS" factor_coverage_report.txt
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
