@@ -133,3 +133,13 @@ asymmetry/
 | Add an ingested SEC tag | `asymx/ingest/sec.py` tag lists, a backfill job, check `storage_guard` first |
 | Check storage | `jobs/storage_report.py`, `asymx/storage_guard.py` |
 | See current coverage | run `measure_quality_tier1` and `evaluate_survival_coverage` |
+
+## Operational freeze (Neon free plan, Dec 2026)
+
+Neon's free plan allows 5 GB of network transfer per month; hitting it suspends the database. Controls in the repo:
+
+- **`NEON_PAUSED=true`** (GitHub repository variable): every workflow that holds `NEON_DSN` is skipped, and `asymx/egress_guard.py` refuses to open any connection. Only the repository owner, on the client's instruction, may unset it.
+- **Snapshot-only mode:** run `export_snapshot` once (budget `SNAPSHOT_BUDGET_MB`, default 400 MB; needs the client's one-time authorisation). Then run the quality and survival coverage jobs and the hand-checks with `snapshot_run_id` set. They read the artifact and open no database connection, even while paused.
+- **`EGRESS_BUDGET_MB`** (default 50 for read-only jobs): the job stops if its own fetched volume passes the budget. Each run prints an `EGRESS_ESTIMATE` line. It is an estimate, not Neon's figure.
+- **`ALLOW_MACRO_INGEST`** (unset by default): FRED/macro fetching is refused unless this is `true`, so another trigger path cannot bypass the pause.
+- Do not add a workflow that holds `NEON_DSN` without the pause gate; `tests/test_egress_guard.py` fails if you do, and also requires new workflows to be classified as read-only (with a budget) or as writers.

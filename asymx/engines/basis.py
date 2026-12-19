@@ -185,6 +185,15 @@ class BasisRegistry:
     def entries(self):
         return list(self._e.values())
 
+    def n_blocking(self):
+        """Keys with at least one blocking flag."""
+        return sum(1 for e in self._e.values()
+                   if any(k != FLAG_WARNING_SUB_MATERIAL for k in e.kinds))
+
+    def n_warning_only(self):
+        """Keys carrying only the non-blocking sub-material warning."""
+        return len(self._e) - self.n_blocking()
+
     def as_dict(self):
         return [e.to_dict() for e in self.entries()]
 

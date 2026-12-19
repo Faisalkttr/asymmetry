@@ -163,6 +163,9 @@ def main():
     flagged = {t: reg for t, reg in [(co["ticker"], B.scan(raw.get(co["cik"], []), ASOF, verifications=B.VERIFICATIONS)) for co in cos] if len(reg)}
     print(f"  companies with a same-period discontinuity: {len(flagged)}")
     print(f"  total discontinuous economic keys: {sum(len(reg) for reg in flagged.values())}")
+    print(f"    of which blocking: {sum(r.n_blocking() for r in flagged.values())}")
+    print(f"    warnings (non-blocking, never suppress a calculation): "
+          f"{sum(r.n_warning_only() for r in flagged.values())}")
     for t in sorted(flagged)[:10]:
         reg = flagged[t]
         for e in reg.entries()[:3]:

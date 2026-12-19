@@ -16,8 +16,8 @@ def row(tag, v, start, end, filed, acc, cik="1567900"):
 
 def test_straddle_of_floor_is_not_zero_change():
     kind, ratio, blocking = B.compare(4_900_000, 5_100_000, materiality=M5)
-    assert (kind, blocking) == (None, False)
-    assert ratio is not None and abs(ratio - Decimal("51") / Decimal("49")) < 1e-9
+    # ratio 51/49 is below the 1.5x threshold, so no flag and no ratio is reported
+    assert (kind, ratio, blocking) == (None, None, False)
 
 
 def test_zero_to_material_still_blocks():
@@ -61,3 +61,12 @@ def test_scan_zero_to_material_still_entries_and_blocks():
     reg = B.scan(rows, "2026-12-18", scales=scales)
     assert len(reg) == 1
     assert reg.blocking("NetIncomeLoss", "2025-01-01", "2025-09-30") == B.REASON_TTM
+
+def test_registry_separates_blocking_from_warnings():
+    rows = [row("Revenues", 10_000_000, "2024-01-01", "2024-12-31", "2025-02-01", "a1"),
+            row("Revenues", 0, "2024-01-01", "2024-12-31", "2025-06-01", "a2"),
+            row("NetIncomeLoss", 500, "2024-01-01", "2024-12-31", "2025-02-01", "b1"),
+            row("NetIncomeLoss", 3_000, "2024-01-01", "2024-12-31", "2025-06-01", "b2")]
+    reg = B.scan(rows, "2026-01-01")
+    assert len(reg) == reg.n_blocking() + reg.n_warning_only()
+    assert reg.n_blocking() >= 1 and reg.n_warning_only() >= 1

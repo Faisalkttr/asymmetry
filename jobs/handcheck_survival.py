@@ -9,6 +9,7 @@ from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
+from asymx.facts_source import open_source
 from asymx.engines import survival_rules as R
 
 TICKERS = ["FSLR", "BHC", "GRAL"]          # LOCKED before any verdict
@@ -30,21 +31,24 @@ SHARES = ["WeightedAverageNumberOfSharesOutstandingBasic",
 ALL = CASH + DEBT + MAT + FLOW + SHARES
 
 
+SRC = None
+CO = {}
+
+
 def edgar(cik, accn):
     return (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
             f"{accn.replace('-','')}/{accn}-index.htm")
 
 
 def pit_rows(cik, asof):
-    """Latest filing per (tag, period) visible at asof."""
-    with store.conn(S.neon_dsn) as c:
-        return c.execute("""
-            SELECT DISTINCT ON (tag, COALESCE(period_start, DATE '0001-01-01'), period_end)
-                   tag, unit, value, period_start, period_end, accession, filed_at
-            FROM facts_raw
-            WHERE cik = %s AND filed_at <= %s AND tag = ANY(%s)
-            ORDER BY tag, COALESCE(period_start, DATE '0001-01-01'), period_end,
-                     filed_at DESC""", (cik, asof, ALL)).fetchall()
+    """Latest filing per (tag, period) visible at asof (Python form of DISTINCT ON)."""
+    best = {}
+    for r in SRC.rows(cik, asof=asof, tags=ALL):
+        k = (r["tag"], r["period_start"] or date.min, r["period_end"])
+        if k not in best or (r["filed_at"], r["accession"] or "") > (
+                best[k]["filed_at"], best[k]["accession"] or ""):
+            best[k] = r
+    return [best[k] for k in sorted(best)]
 
 
 def dur(r):
@@ -76,10 +80,13 @@ def ttm(rows, tag):
 
 
 def main():
+    global SRC, CO
+    SRC = open_source()
+    CO = {c["ticker"]: c for c in SRC.companies()}
+    print(SRC.describe())
     print(f"HAND-CHECK  asof={ASOF}  policy=survival-v1.0  READ-ONLY  no score\n")
     for t in TICKERS:
-        with store.conn(S.neon_dsn) as c:
-            co = c.execute("SELECT cik, name FROM companies WHERE ticker=%s", (t,)).fetchone()
+        co = CO.get(t)
         if not co:
             print(f"{t}: not found"); continue
         cik = co["cik"]

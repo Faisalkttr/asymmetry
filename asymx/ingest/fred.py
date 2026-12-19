@@ -1,6 +1,19 @@
 import os, requests
 from datetime import date, timedelta
 
+
+class MacroIngestDisabled(RuntimeError):
+    pass
+
+
+def _require_enabled():
+    """Macro ingestion is frozen unless ALLOW_MACRO_INGEST=true (client freeze, Dec 2026).
+    Defence in depth: gating the workflow does not stop another trigger path."""
+    if str(os.environ.get("ALLOW_MACRO_INGEST", "")).strip().lower() != "true":
+        raise MacroIngestDisabled("FRED/macro ingestion is frozen; set ALLOW_MACRO_INGEST=true "
+                                  "only with the client's approval")
+
+
 SERIES = ["DGS10", "FEDFUNDS", "BAMLH0A0HYM2", "DTWEXBGS", "INDPRO", "UNRATE",
           "CPIAUCSL", "DCOILWTICO", "NFCI", "TOTALSL"]
 BASE = "https://api.stlouisfed.org/fred/series/observations"
@@ -8,6 +21,7 @@ BASE = "https://api.stlouisfed.org/fred/series/observations"
 
 def observations(series_id, asof):
     """Strict vintage fetch (kept for callers that want an exception on failure)."""
+    _require_enabled()
     r = requests.get(BASE, params={
         "series_id": series_id, "api_key": os.environ["FRED_API_KEY"], "file_type": "json",
         "realtime_start": asof, "realtime_end": asof}, timeout=30)
@@ -25,6 +39,7 @@ def fetch_vintage(series_id, asof, max_lookback=10):
     caller stores an honest as-of date — we never silently substitute latest data
     under today's label.
     """
+    _require_enabled()
     key = os.environ.get("FRED_API_KEY", "")
     if not key:
         return [], None, "no FRED_API_KEY"

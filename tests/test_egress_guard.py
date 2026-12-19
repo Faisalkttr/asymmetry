@@ -69,3 +69,42 @@ def test_no_direct_psycopg_connect_outside_guard():
             if f.endswith("egress_guard.py"):
                 continue
             assert "psycopg.connect(" not in open(f).read(), f
+
+
+READ_ONLY = {"measure_survival_coverage", "measure_quality_tier1", "measure_quality_coverage",
+             "handcheck_survival", "handcheck_quality", "evaluate_survival_coverage",
+             "golden_check", "golden_evidence", "storage_report", "archive_readiness",
+             "provenance", "diagnose", "coverage_bias", "verify_pit", "verify_step0",
+             "smoke", "storage_monitor", "export_snapshot"}
+
+
+def test_read_only_workflows_have_a_budget():
+    """New read-only DB workflows must carry an egress budget (lint)."""
+    base = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows")
+    for name in READ_ONLY:
+        s = open(os.path.join(base, name + ".yml")).read()
+        assert "BUDGET_MB" in s, name
+
+
+def test_unknown_db_workflow_must_be_classified():
+    """A workflow holding NEON_DSN that is neither read-only nor a known writer fails here,
+    so adding a job forces a decision about its budget."""
+    writers = {"daily", "weekly", "bootstrap", "backfill_quality_tags", "backfill_survival_tags",
+               "backfill_sic", "archive_facts", "classify_duration", "quarantine_duration_defects", "quarantine_duration",
+               "rebuild_quarterly", "repair_facts", "requalify", "coverage_screen", "golden_set",
+               "verify_idempotency"}
+    base = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows")
+    for f in glob.glob(os.path.join(base, "*.yml")):
+        name = os.path.basename(f)[:-4]
+        if "NEON_DSN" in open(f).read():
+            assert name in READ_ONLY or name in writers, f"classify workflow {name}"
+
+
+def test_fred_frozen_unless_allowed(monkeypatch):
+    from asymx.ingest import fred
+    monkeypatch.delenv("ALLOW_MACRO_INGEST", raising=False)
+    import pytest
+    with pytest.raises(fred.MacroIngestDisabled):
+        fred.fetch_vintage("DGS10", "2026-12-19")
+    with pytest.raises(fred.MacroIngestDisabled):
+        fred.observations("DGS10", "2026-12-19")

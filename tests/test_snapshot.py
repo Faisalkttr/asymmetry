@@ -141,7 +141,8 @@ def test_open_source_falls_back_to_database():
     assert src.kind == "database"
 
 
-@pytest.mark.parametrize("mod", ["evaluate_survival_coverage", "measure_quality_tier1"])
+@pytest.mark.parametrize("mod", ["evaluate_survival_coverage", "measure_quality_tier1",
+                                 "handcheck_quality", "handcheck_survival"])
 def test_read_only_jobs_run_from_snapshot_without_database(tmp_path, monkeypatch, mod):
     import importlib
     out, _ = _export(tmp_path)
@@ -152,4 +153,14 @@ def test_read_only_jobs_run_from_snapshot_without_database(tmp_path, monkeypatch
     monkeypatch.setattr(egress_guard, "connect",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("DB opened")))
     m = importlib.import_module(f"jobs.{mod}")
-    m.main()
+    try:
+        m.main()
+    except SystemExit as e:      # hand-checks exit 1 when a locked ticker is absent
+        assert e.code in (0, 1)
+
+
+def test_two_exports_are_byte_identical(tmp_path):
+    a, _ = _export(tmp_path / "a")
+    b, _ = _export(tmp_path / "b")
+    for name in ("facts.jsonl.gz", "companies.jsonl.gz"):
+        assert open(os.path.join(a, name), "rb").read() == open(os.path.join(b, name), "rb").read()

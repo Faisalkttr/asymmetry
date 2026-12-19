@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      ALLOW_MACRO_INGEST: ${{ vars.ALLOW_MACRO_INGEST }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
