@@ -1,0 +1,61 @@
+{
+  "baseline_id": "2026-12-17-live",
+  "purpose": "Frozen target for compare mode. A post-reset run on the snapshot must reproduce these counts, or the delta must be explained before acceptance.",
+  "provenance": {
+    "quality_report": "quality_tier1_report(1).txt @ 2026-12-17T13:56:34Z",
+    "survival_report": "factor_coverage_report.txt, asof 2026-12-17",
+    "db_bytes_at_quality_run": 822206464,
+    "universe": 500,
+    "captured": "2026-12-18",
+    "note": "Last live runs before the Neon egress freeze. No live run since."
+  },
+  "quality": {
+    "formula_version": "quality-v1.1",
+    "states_order": ["AVAILABLE", "PARTIAL", "UNKNOWN", "NOT_APPLICABLE"],
+    "factors": {
+      "accruals": [428, 26, 43, 3],
+      "cfo_conversion": [266, 192, 39, 3],
+      "fcf_conversion": [208, 153, 136, 3],
+      "operating_margin_current": [379, 49, 69, 3],
+      "operating_margin_trend": [368, 49, 80, 3],
+      "sbc_revenue": [401, 27, 69, 3],
+      "sbc_cfo": [339, 95, 63, 3]
+    },
+    "basis_guard": {
+      "companies_with_discontinuity": 209,
+      "discontinuous_economic_keys": 1287
+    },
+    "cfo_suppression_split": {
+      "ni_non_positive": 153,
+      "ni_under_1pct_of_revenue": 21
+    },
+    "confirmed_reits_not_applicable": ["GTY", "INVH", "TRNO"],
+    "self_check": "PASS"
+  },
+  "survival": {
+    "formula_version": "survival-v1.0",
+    "states_order": ["TRIGGERED", "CLEARED", "UNKNOWN"],
+    "factors": {
+      "Runway (Op)": [17, 432, 51],
+      "Runway (FCF)": [29, 362, 109],
+      "Debt 12m": [36, 59, 405],
+      "Debt 24m": [25, 11, 464],
+      "Interest Cov": [110, 227, 163],
+      "Net Debt": [0, 5, 495],
+      "Dilution": [41, 387, 71],
+      "Post-filing": [0, 405, 93],
+      "Financing": [47, 122, 329]
+    },
+    "known_defects": {
+      "comment": "These rows DO NOT sum to 500. The evaluator drops companies via a bare except. Compare mode must report them as PRE-EXISTING failures, never as a new regression, and never as PASS.",
+      "Dilution": {"sum": 499, "deficit": 1},
+      "Post-filing": {"sum": 498, "deficit": 2},
+      "Financing": {"sum": 498, "deficit": 2}
+    }
+  },
+  "expected_changes_after_reset": [
+    "JAKK accruals: IMPLAUSIBLE_MAGNITUDE was replaced by the proxy fix; the VERIFIED_TAGGING_ERROR entry for FY2025 revenue should also clear operating_margin_current and sbc_revenue. Basis discontinuities for JAKK should fall to 0.",
+    "Dimensioned/quarantined filtering in the reads is expected to be a no-op numerically. Any delta must be traced to a specific row, not accepted.",
+    "Survival deficits must go to 0 once the evaluator counts ERROR/SKIPPED instead of dropping companies."
+  ]
+}
