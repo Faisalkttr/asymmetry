@@ -20,8 +20,9 @@ class SnapshotSource:
 
     def describe(self):
         m = self.snap.meta
-        return (f"facts source: SNAPSHOT {m['asof']} created {m['created_at']} "
-                f"({m['facts']['rows']:,} fact rows, {len(self.snap.companies)} companies) "
+        return (f"facts source: SNAPSHOT {m['snapshot_id']} cutoff {m['cutoff']} created {m['created_at']} "
+                f"(scope: {m['complete_scope']}; {m['total_rows']:,} rows, "
+                f"{len(self.snap.companies)} companies; normal selection uses the core phase only) "
                 f"- no database access")
 
     def companies(self):
@@ -45,7 +46,7 @@ def print_header(src, env=None):
     if src.kind == "snapshot":
         m = src.snap.meta
         print(f"snapshot_run_id: {e.get('SNAPSHOT_RUN_ID') or 'not recorded'} | "
-              f"facts sha256: {m['facts']['sha256'][:16]}... | "
+              f"manifest sha256: {m['manifest_sha256'][:16]}... | "
               f"export egress estimate: {((m.get('egress_estimate_bytes') or 0) / 1e6):.1f} MB")
     else:
         print("snapshot_run_id: none (live scoped reads; this job's egress estimate prints at exit)")

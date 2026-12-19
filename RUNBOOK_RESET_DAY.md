@@ -14,7 +14,10 @@ separate written authorisation of the exact budget after the count is reported.
    the monthly allowance in reserve, and says whether the full scope fits.
 6. **Obtain explicit client approval of the measured volume.** Sizing is not authorisation.
 7. **Execute the export** in a separate controlled window, with the approved `export_budget_mb`
-   (no default). The export must be chunked and resumable (D11); do not run it until that is built.
+   (no default), the scoped count's cutoff date, and `scoped_count_json`. It is chunked and resumable
+   (D11): if it stops at the budget (exit 4) the verified chunks are kept in the artifact; a further
+   written authorisation lets you re-run with `resume_run_id` and it continues after the last verified
+   fact id. Core facts export first; dimensioned and quarantined rows follow if the budget allows.
 8. **Verify** every chunk checksum, the final row count against the scoped count, and tag and
    dimension coverage. Record the manifest.
 9. **Capture Neon's after-export transfer reading** and record before, after and difference next to

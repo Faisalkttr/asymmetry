@@ -1,13 +1,32 @@
 name: export_snapshot
-# Manual only. One budgeted read of Neon; every read-only job then uses the artifact.
+# Manual only. Chunked, resumable, checksummed export of Layer A (client D9, D11).
 # Do NOT run until the allowance has reset, the scoped count is reported, and the client has
-# authorised the exact budget in writing (client D3/D9). Not resumable yet (D11 pending): do not run.
+# authorised the EXACT budget in writing. The owner lifts NEON_PAUSED for this run only.
 on:
   workflow_dispatch:
     inputs:
       export_budget_mb:
         description: "EXACT budget the client authorised after the scoped count (no default; sizing is rows x 1000 x 1.2)"
         required: true
+      snapshot_cutoff:
+        description: "Source cutoff date YYYY-MM-DD, frozen before the first chunk (use the scoped count's cutoff)"
+        required: true
+      scoped_count_json:
+        description: "Contents of scoped_count.json from the scoped_count run (the export reconciles to it)"
+        required: false
+        default: ""
+      export_phases:
+        description: "Comma list in priority order: core,dimensioned,quarantined"
+        required: false
+        default: "core,dimensioned,quarantined"
+      chunk_rows:
+        description: "Rows per chunk (client: 10000 to 25000)"
+        required: false
+        default: "10000"
+      resume_run_id:
+        description: "Run id of an interrupted export_snapshot run to resume (downloads its kept chunks)"
+        required: false
+        default: ""
       neon_transfer_before_bytes:
         description: "Neon console 'public network transfer' reading in bytes BEFORE this run"
         required: true
@@ -19,16 +38,27 @@ jobs:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
       EGRESS_BUDGET_MB: ${{ inputs.export_budget_mb }}
       NEON_TRANSFER_BEFORE_BYTES: ${{ inputs.neon_transfer_before_bytes }}
-    timeout-minutes: 30
+      SNAPSHOT_CUTOFF: ${{ inputs.snapshot_cutoff }}
+      SCOPED_COUNT_JSON: ${{ inputs.scoped_count_json }}
+      EXPORT_PHASES: ${{ inputs.export_phases }}
+      CHUNK_ROWS: ${{ inputs.chunk_rows }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/export_snapshot.py
+      - name: Fetch kept chunks of the interrupted run
+        if: ${{ inputs.resume_run_id != '' }}
+        run: gh run download "${{ inputs.resume_run_id }}" -n facts_snapshot -D snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python -u jobs/export_snapshot.py | tee export_report.txt
+        shell: bash          # pipefail: a stopped or failed export must not look green
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
       - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
         with:
           name: facts_snapshot
           path: snapshot

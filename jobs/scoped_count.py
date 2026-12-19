@@ -21,6 +21,10 @@ def main():
     except Exception:
         resumable = False
     print(EB.render(r, cutoff, resumable))
+    import json
+    with open('scoped_count.json', 'w') as fh:
+        json.dump({k: int(counts[k]) for k in ('total_rows', 'undimensioned_rows', 'dimensioned_rows', 'quarantined_rows', 'distinct_tags')}, fh)
+    print('wrote scoped_count.json (paste its contents into the export workflow input scoped_count_json)')
 
 
 if __name__ == "__main__":
