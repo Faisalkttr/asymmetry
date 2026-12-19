@@ -144,7 +144,8 @@ def main():
         cik = co["cik"]
         raw = rows_for(cik)
         rs = latest(raw)
-        reg = B.scan(raw, ASOF, verifications=B.VERIFICATIONS)
+        reg = B.scan(raw, ASOF, scales={cik: Q.scales_for(FactSet(rs, ASOF))},
+                     verifications=B.VERIFICATIONS)
         print(f"\n##### {t} · {co['name']} · CIK {cik} · SIC {co['sic']}")
         if len(reg):
             print(f"  basis discontinuities: {len(reg)} "
@@ -156,6 +157,7 @@ def main():
                     print(f"        {p['value_1']:,.0f} ({p['accession_1']}, {p['filed_1']}) vs "
                           f"{p['value_2']:,.0f} ({p['accession_2']}, {p['filed_2']}) "
                           f"ratio={p['ratio']} kind={p['kind']} blocking={p['is_blocking']}")
+                print(f"        scale={e.scale_used} M={e.materiality_used}")
         else:
             print("  basis discontinuities: 0")
 

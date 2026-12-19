@@ -124,5 +124,14 @@ ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantined BOOLEAN DEFAULT FALSE
 
 -- survival_risk_results removed 17 Dec 2026: present in this file but absent in production,
 -- and the survival scorer is not authorised. Re-add only when the client approves scoring.
--- Remaining production-only tables (idempotency_snapshot, storage_history, Phase 3 tables)
--- still need their as-built DDL before they can be recorded here.
+-- Production-only tables, recorded 19 Dec 2026. Column lists are INFERRED from the code that
+-- reads and writes them (jobs/storage_monitor.py, jobs/verify_idempotency.py), NOT read from
+-- production: during the Neon freeze no schema read was made. After the reset, compare with
+-- information_schema.columns and correct any type difference before relying on this file.
+CREATE TABLE IF NOT EXISTS storage_history(
+id BIGSERIAL PRIMARY KEY, captured_at TIMESTAMPTZ DEFAULT now(),
+db_bytes BIGINT, pct REAL, action_level TEXT, per_table JSONB);
+CREATE TABLE IF NOT EXISTS idempotency_snapshot(
+id BIGSERIAL PRIMARY KEY, label TEXT, hashes JSONB, counts JSONB,
+created_at TIMESTAMPTZ DEFAULT now());
+-- Phase 3 tables (if any) still need their as-built DDL before they can be recorded here.

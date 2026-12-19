@@ -43,7 +43,7 @@ def main():
             print(f"stopped at {i-1}/{len(active)}; re-run later (idempotent)"); sys.exit(2)
         try:
             payload = raw_fact_rows(r["cik"], sec.companyfacts(r["cik"]))
-            payload["rows"] = [x for x in payload["rows"] if x["tag"] in NEW]
+            payload = facts_store.scope_payload(payload, NEW)
             rec = facts_store.ingest_company(S.neon_dsn, r["cik"], r["ticker"], payload, run_id)
             inserted += rec.get("inserted_count", 0) or 0
             conflicts += rec.get("conflict_count", 0) or 0

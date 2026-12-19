@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx import forms, pit
 from asymx.engines import basis as B
+from asymx.engines import survival_rules as SR
 
 CANONICAL = [
     ("10-K", 1), ("10-K/A", 1), ("10-KT", 1), ("10-KT/A", 1),
@@ -25,6 +26,8 @@ def test_all_implementations_agree(form, expected):
     assert forms.form_tier(row) == expected
     assert pit.form_tier(row) == expected
     assert B.form_tier(row) == expected
+    assert SR.form_tier(form) == expected
+    assert SR.form_tier(row) == expected
 
 
 def test_tier_sets_identical():
@@ -45,3 +48,14 @@ def test_case_is_not_folded_documented_limitation():
     assert forms.form_tier("10-k") == 3
     assert pit.form_tier({"form": "10-k"}) == 3
     assert B.form_tier({"form": "10-k"}) == 3
+
+
+def test_all_selectors_share_one_function():
+    assert pit.form_tier is forms.form_tier
+    assert B.form_tier is forms.form_tier
+    assert SR.form_tier is forms.form_tier
+
+
+def test_no_case_folding_anywhere():
+    for fn in (forms.form_tier, pit.form_tier, B.form_tier, SR.form_tier):
+        assert fn({"form": "10-k"}) == 3

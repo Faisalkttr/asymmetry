@@ -18,7 +18,7 @@ COMPANIES = [
 
 def _fact(i, cik, tag, value, filed, end="2024-12-31"):
     return dict(raw_fact_id=i, cik=cik, taxonomy="us-gaap", tag=tag, unit="USD",
-                value=Decimal(value), period_start=dt.date(2024, 1, 1),
+                value=Decimal(value), decimals=-3, period_start=dt.date(2024, 1, 1),
                 period_end=dt.date.fromisoformat(end), fy=2024, fp="FY", form="10-K",
                 accession=f"0001-{i}", filed_at=dt.date.fromisoformat(filed),
                 dimension_key=None)
@@ -164,3 +164,26 @@ def test_two_exports_are_byte_identical(tmp_path):
     b, _ = _export(tmp_path / "b")
     for name in ("facts.jsonl.gz", "companies.jsonl.gz"):
         assert open(os.path.join(a, name), "rb").read() == open(os.path.join(b, name), "rb").read()
+
+
+def test_decimals_round_trips(tmp_path):
+    out, meta = _export(tmp_path)
+    assert "decimals" in meta["fact_columns"]
+    assert {r["decimals"] for r in SN.Snapshot(out).rows(1)} == {-3}
+
+
+def test_format_1_is_rejected_explicitly(tmp_path):
+    import json
+    out, _ = _export(tmp_path)
+    p = os.path.join(out, "meta.json")
+    m = json.load(open(p))
+    m["format"] = "asymx-facts-snapshot/1"
+    json.dump(m, open(p, "w"))
+    with pytest.raises(SN.SnapshotError, match="no longer accepted"):
+        SN.Snapshot(out)
+
+
+def test_export_has_no_tag_filter():
+    """The snapshot carries ALL tags present in facts_raw (Tier 2/3 need them)."""
+    assert "tag =" not in SN.FACTS_SQL and "ANY(%s)" in SN.FACTS_SQL.split("cik")[1][:20]
+    assert "tags" not in SN.export.__code__.co_varnames

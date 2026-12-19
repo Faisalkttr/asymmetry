@@ -29,8 +29,12 @@ STATES = Q.STATES
 PROVISIONAL_PARAMETERS = [
     ("Basis discontinuity ratio", "1.5x (absolute values)",
      "APPROVED 17 Dec quality-v1.1 · PROVISIONAL_UNVALIDATED"),
-    ("Basis materiality floor", "$100,000",
-     "DEVELOPER PROPOSAL — not yet client-approved"),
+    ("Basis materiality (relative)", "M = max($100,000, 0.5% x Scale)",
+     "APPROVED AS PROVISIONAL 18 Dec Decision A · PROVISIONAL_UNVALIDATED"),
+    ("Basis zero tolerance (ZERO_TOLERANCE_USD)", "$1,000",
+     "DEVELOPER PROPOSAL · PROVISIONAL_UNVALIDATED · awaiting client approval"),
+    ("Basis magnitude blocking, mixed-materiality pairs", "pair-based (both sides >= M)",
+     "DECISION D PENDING (pair-based vs difference-based)"),
     ("Near-zero NI floor (CFO/FCF ratio)", "1% of TTM revenue",
      "APPROVED 17 Dec Decision 2 · PROVISIONAL_UNVALIDATED"),
     ("Near-zero CFO floor (SBC/CFO)", "1% of TTM revenue",
@@ -136,12 +140,13 @@ def main():
         with store.conn(S.neon_dsn) as c:
             db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
 
-    results, diag = {}, []
+    results, diag, regs = {}, [], {}
     for co in cos:
         rows = raw.get(co["cik"], [])
-        reg = B.scan(rows, ASOF, verifications=B.VERIFICATIONS)
         selected, _ = __import__("asymx.pit", fromlist=["select_asof"]).select_asof(rows, ASOF)
         f = FactSet(list(selected.values()), ASOF)
+        reg = B.scan(rows, ASOF, scales={co["cik"]: Q.scales_for(f)}, verifications=B.VERIFICATIONS)
+        regs[co["ticker"]] = reg
         results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"], basis=reg)
         d = Q.ttm_diagnosis(f, Q.NI)
         if d:
@@ -160,7 +165,7 @@ def main():
         print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES) + f"{sum(row.values()):>6}")
 
     print("\n=== BASIS-CONSISTENCY GUARD (quality-v1.1) ===")
-    flagged = {t: reg for t, reg in [(co["ticker"], B.scan(raw.get(co["cik"], []), ASOF, verifications=B.VERIFICATIONS)) for co in cos] if len(reg)}
+    flagged = {t: reg for t, reg in regs.items() if len(reg)}
     print(f"  companies with a same-period discontinuity: {len(flagged)}")
     print(f"  total discontinuous economic keys: {sum(len(reg) for reg in flagged.values())}")
     print(f"    of which blocking: {sum(r.n_blocking() for r in flagged.values())}")
@@ -169,7 +174,8 @@ def main():
     for t in sorted(flagged)[:10]:
         reg = flagged[t]
         for e in reg.entries()[:3]:
-            print(f"    {t} {e.tag} {e.period_start or '(instant)'}..{e.period_end} kinds={e.kinds} status={e.status}")
+            print(f"    {t} {e.tag} {e.period_start or '(instant)'}..{e.period_end} kinds={e.kinds} status={e.status} "
+                  f"scale={e.scale_used} M={e.materiality_used}")
     blocked = [(t, f) for t in results for f in FACTORS
                if any(x in results[t][f]["reasons"] for x in
                       (B.REASON_TTM, B.REASON_ASSETS, B.REASON_INCOMPLETE, B.REASON_BOUNDARY))]
@@ -211,6 +217,12 @@ def main():
     neg = sum(1 for r in tr if r["evidence"].get("both_periods_negative"))
     print(f"\n=== MARGIN TREND LEVELS === trends {len(tr)} (+ {na_tr} NOT_APPLICABLE excluded) · both periods negative: {neg}")
 
+    print("\n=== BASIS MATERIALITY EVIDENCE (Decision A) ===")
+    print(f"  M = max(${B.BASE_MATERIALITY_USD:,.0f}, {B.RELATIVE_MATERIALITY_PCT*100}% x Scale); "
+          f"ratio threshold {B.RATIO_THRESHOLD}x; zero tolerance ${B.ZERO_TOLERANCE_USD:,.0f}")
+    for cat in ("revenue", "assets", "revenue_or_assets"):
+        print(f"  scale = {cat}: " + ", ".join(sorted(t for t, c in B.SCALE_CATEGORIES.items() if c == cat)))
+    print("  scale = TTM revenue (revenue tags) or latest total assets; scale and M per flagged key are listed below.")
     print("\n=== PARAMETER STATUS (see Decision log 17 Dec 2026) ===")
     for name, val, status in PROVISIONAL_PARAMETERS:
         print(f"  {name}: {val} [{status}]")

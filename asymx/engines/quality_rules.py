@@ -157,6 +157,18 @@ def _revenue_ttm(fs):
     return None, False
 
 
+def scales_for(fs):
+    """Company scale for basis materiality (Decision A): TTM revenue and latest total assets.
+    Either may be None; basis.compute_materiality then falls back to the $100,000 floor.
+    Read with latest-filing selection, so a discontinuous history can distort it; it only
+    sets a materiality threshold, never a factor value."""
+    rev, _ = _revenue_ttm(fs)
+    inst = [o for o in fs._cand(ASSETS, "USD") if not o.period_start]
+    assets = max(inst, key=lambda o: o.period_end) if inst else None
+    return {"revenue": rev.value if rev is not None else None,
+            "assets": assets.value if assets is not None else None}
+
+
 def _aligned(*obs):
     """Same period and same filing."""
     return len({(o.period_end, o.accession) for o in obs}) == 1

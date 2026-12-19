@@ -27,6 +27,16 @@ def _dec(v):
     return Decimal(str(v))
 
 
+def scope_payload(payload, tags):
+    """Keep only `tags` and shrink source_count by the rows dropped on purpose, so the
+    source-to-storage reconciliation still balances (source = inserted + dedup + skipped).
+    Out-of-scope rows are not 'lost'; they were never requested."""
+    keep = [r for r in payload["rows"] if r["tag"] in tags]
+    dropped = len(payload["rows"]) - len(keep)
+    return dict(payload, rows=keep, source_count=payload["source_count"] - dropped,
+                out_of_scope=dropped)
+
+
 def plan_inserts(rows, existing):
     """Pure, testable decision function.
 

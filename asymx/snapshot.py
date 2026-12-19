@@ -17,8 +17,9 @@ import json
 import os
 from decimal import Decimal
 
-FORMAT = "asymx-facts-snapshot/1"
-FACT_COLUMNS = ("raw_fact_id", "cik", "taxonomy", "tag", "unit", "value", "period_start",
+FORMAT = "asymx-facts-snapshot/2"      # /2 adds `decimals`; /1 snapshots are rejected
+REJECTED_FORMATS = ("asymx-facts-snapshot/1",)
+FACT_COLUMNS = ("raw_fact_id", "cik", "taxonomy", "tag", "unit", "value", "decimals", "period_start",
                 "period_end", "fy", "fp", "form", "accession", "filed_at", "dimension_key")
 COMPANY_COLUMNS = ("cik", "ticker", "name", "sic", "exchange", "reporting_continuity",
                    "security_class")
@@ -120,8 +121,12 @@ class Snapshot:
         self.path = path
         with open(os.path.join(path, "meta.json")) as f:
             self.meta = json.load(f)
-        if self.meta.get("format") != FORMAT:
-            raise SnapshotError(f"unknown snapshot format {self.meta.get('format')!r}")
+        fmt = self.meta.get("format")
+        if fmt in REJECTED_FORMATS:
+            raise SnapshotError(f"{fmt} is no longer accepted (it lacks `decimals`, needed for "
+                                f"presentation-scale checks); re-export as {FORMAT}")
+        if fmt != FORMAT:
+            raise SnapshotError(f"unknown snapshot format {fmt!r}")
         if tuple(self.meta["fact_columns"]) != FACT_COLUMNS:
             raise SnapshotError("snapshot columns differ from this code version")
         self.companies = self._read_companies()

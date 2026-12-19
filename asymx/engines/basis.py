@@ -82,18 +82,7 @@ VERIFICATIONS: dict = {
     ),
 }
 
-TIER1_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A",
-                         "10-Q", "10-Q/A", "10-QT", "10-QT/A"})
-TIER2_FORMS = frozenset({"8-K", "8-K/A"})
-
-
-def form_tier(r):
-    f = str(r.get("form") or "").strip()
-    if f in TIER1_FORMS:
-        return 1
-    if f in TIER2_FORMS:
-        return 2
-    return 3
+from asymx.forms import TIER1_FORMS, TIER2_FORMS, form_tier  # single source of truth
 
 
 def _dec(v):
@@ -143,7 +132,10 @@ def in_segment(r, asof):
 
 
 def compute_materiality(scale_value):
-    if scale_value is None or scale_value <= 0:
+    if scale_value is None:
+        return BASE_MATERIALITY_USD
+    scale_value = _dec(scale_value)            # callers may pass float, int or Decimal
+    if scale_value <= 0:
         return BASE_MATERIALITY_USD
     return max(BASE_MATERIALITY_USD, scale_value * RELATIVE_MATERIALITY_PCT)
 

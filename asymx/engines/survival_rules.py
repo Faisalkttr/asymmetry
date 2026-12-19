@@ -91,18 +91,7 @@ YTD_START_TOLERANCE_DAYS = 7
 YTD_LENGTH_TOLERANCE_DAYS = 7   # 52/53-week years start within days of the prior year end
 
 # ---- form precedence (PIT amendment, 17 Dec) ----------------------------
-TIER1_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A",
-                         "10-Q", "10-Q/A", "10-QT", "10-QT/A"})
-TIER2_FORMS = frozenset({"8-K", "8-K/A"})
-
-
-def form_tier(form):
-    f = str(form or "").strip().upper()
-    if f in TIER1_FORMS:
-        return 1
-    if f in TIER2_FORMS:
-        return 2
-    return 3
+from asymx.forms import TIER1_FORMS, TIER2_FORMS, form_tier  # single source of truth
 
 
 def _d(s):
