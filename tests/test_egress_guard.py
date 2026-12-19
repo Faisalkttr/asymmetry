@@ -75,7 +75,7 @@ READ_ONLY = {"measure_survival_coverage", "measure_quality_tier1", "measure_qual
              "handcheck_survival", "handcheck_quality", "evaluate_survival_coverage",
              "golden_check", "golden_evidence", "storage_report", "archive_readiness",
              "provenance", "diagnose", "coverage_bias", "verify_pit", "verify_step0",
-             "smoke", "storage_monitor", "export_snapshot"}
+             "smoke", "storage_monitor", "export_snapshot", "scoped_count"}
 
 
 def test_read_only_workflows_have_a_budget():

@@ -1,34 +1,42 @@
-# Reset-day runbook (Neon free-plan egress freeze)
+# Reset-day runbook (Neon free-plan egress freeze) — client-approved sequence (19 Dec 2026)
 
-Do not unset `NEON_PAUSED` except as step 3, and only on the client's instruction.
+`NEON_PAUSED=true` stays on except where a step says otherwise, and only the owner lifts it, on
+the client's instruction. Only the scoped count is pre-authorised on reset day. The export needs a
+separate written authorisation of the exact budget after the count is reported.
 
-1. **Confirm the reset.** In the Neon console, check the project's public network transfer is back
-   near zero for the new billing period (shown as starting 1 Jan 2027, 00:00 UTC / 03:00 Qatar).
-2. **Record the BEFORE reading** (bytes) from the console. Write it down with the time.
-3. **Authorisation check.** The client's one-time authorisation for the export (budget ceiling
-   400 MB) must be on file. Unset `NEON_PAUSED` for the export run only, then set it back.
-4. **Run `export_snapshot`** with the BEFORE reading as the `neon_transfer_before_bytes` input.
-   Note the run id.
-5. **Record the AFTER reading** from the console. The difference, not our estimate, is the real
-   cost. Add before, after and difference to the run record next to `meta.json`'s
-   `egress_estimate_bytes`.
-6. **Set `NEON_PAUSED=true` again.**
-7. **Re-run from the snapshot** (no database): `measure_quality_tier1` and
-   `evaluate_survival_coverage` with `snapshot_run_id` set and `compare_baseline` ticked; then both
-   hand-checks. Diff BOTH engines against `tests/baseline_2026-12-17.json` (FactSet.ttm is shared).
-8. **One read-only measurement** (in the same reset window): per-table heap/index/TOAST/dead
-   tuples; `COUNT(*)` of facts_raw (settles the 1,201,567 vs 1,199,014 difference); the column
-   definitions of `storage_history` and `idempotency_snapshot` (compare with `sql/schema.sql`).
-   **Compare-mode exit codes: `0` is not acceptance.**
-   - `0` = identical to the baseline and nothing pending (will not happen on the first run).
-   - `2` = **clean but NOT certified**: rows moved in the allowed direction, or known defects remain.
-     Certification is a manual sign-off recorded with the output; no badge may show this as passed.
-   - `3` = blocked pending investigation (wrong-direction move, unexplained move, NO_EFFECT,
-     basis coupling failure, rejected explanation).
-   For row-level explanations supply `BASELINE_BY_COMPANY` (the 13:55 by-company CSV) and an
-   `EXPLANATIONS` JSON list of {ticker, factor, from, to, reason}; an explanation is accepted only
-   if that company's baseline and current states match it. Without the CSV the report says
-   "NOT VALIDATED".
-9. **Re-enable `daily` last**, and only with the client's go-ahead. `ALLOW_MACRO_INGEST` stays unset.
+1. **Confirm the reset.** In the Neon console, check public network transfer is back near zero.
+2. **Confirm storage is below the 850 MB ceiling.** The governing figure is the larger of Neon's and
+   PostgreSQL's (D7). If Neon reports 850 MB or more, bulk ingestion stays suspended.
+3. **Run the single scoped count.** Lift the pause for this run only; run `scoped_count` with the
+   console's transfer reading (bytes) and the frozen source cutoff date.
+4. **Restore `NEON_PAUSED=true` immediately.**
+5. **Calculate the budget.** The report gives rows x 1,000 bytes and x 1.20 contingency, keeps 20% of
+   the monthly allowance in reserve, and says whether the full scope fits.
+6. **Obtain explicit client approval of the measured volume.** Sizing is not authorisation.
+7. **Execute the export** in a separate controlled window, with the approved `export_budget_mb`
+   (no default). The export must be chunked and resumable (D11); do not run it until that is built.
+8. **Verify** every chunk checksum, the final row count against the scoped count, and tag and
+   dimension coverage. Record the manifest.
+9. **Capture Neon's after-export transfer reading** and record before, after and difference next to
+   the manifest's estimate.
+10. **Restore the pause.**
+11. **Run coverage and hand-checks offline** from the snapshot (`snapshot_run_id`), with
+    `compare_baseline` ticked. Diff BOTH engines against `tests/baseline_2026-12-17.json`.
+12. **Produce the immutable versioned output snapshots** (Layer B).
+
+**Do not re-enable `daily`.** It stays disabled until the revised ingestion and network-budget
+controls are separately validated. Nothing else (table-size scans, schema reads, other counts) is
+authorised on reset day; request each separately.
+
+## Compare-mode exit codes: `0` is not acceptance
+- `0` = identical to the baseline and nothing pending (will not happen on the first run).
+- `2` = **clean but NOT certified**: rows moved in the allowed direction, or known defects remain.
+  Certification is a manual sign-off recorded with the output; no badge may show this as passed.
+- `3` = blocked pending investigation (wrong-direction move, unexplained move, NO_EFFECT,
+  basis coupling failure, rejected explanation).
+
+For row-level explanations supply `BASELINE_BY_COMPANY` (the 13:55 by-company CSV) and an
+`EXPLANATIONS` JSON list of {ticker, factor, from, to, reason}. Without the CSV the report says
+"NOT VALIDATED".
 
 Snapshot artifacts are kept 30 days (set at upload).

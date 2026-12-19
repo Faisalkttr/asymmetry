@@ -1,0 +1,38 @@
+name: scoped_count
+# The ONE reset-day count authorised by the client (D3). Owner lifts NEON_PAUSED only for this run,
+# then restores it immediately. Egress is a few bytes (a single aggregate query).
+on:
+  workflow_dispatch:
+    inputs:
+      neon_transfer_used_bytes:
+        description: "Neon console public network transfer used this period, in bytes (manual reading)"
+        required: true
+      snapshot_cutoff:
+        description: "Frozen source cutoff date (YYYY-MM-DD) for the export that may follow"
+        required: true
+jobs:
+  run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      EGRESS_BUDGET_MB: ${{ vars.EGRESS_BUDGET_MB || '5' }}
+      NEON_TRANSFER_USED_BYTES: ${{ inputs.neon_transfer_used_bytes }}
+      SNAPSHOT_CUTOFF: ${{ inputs.snapshot_cutoff }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/scoped_count.py | tee scoped_count_report.txt
+        shell: bash          # pipefail: a failing job must not look green behind tee
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - run: grep -q "SCOPED COUNT REPORT" scoped_count_report.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: scoped_count
+          path: scoped_count_report.txt
+          retention-days: 30

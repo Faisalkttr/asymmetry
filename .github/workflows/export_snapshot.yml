@@ -1,9 +1,13 @@
 name: export_snapshot
 # Manual only. One budgeted read of Neon; every read-only job then uses the artifact.
-# Do NOT run until the Neon monthly allowance has reset and the client has agreed the budget.
+# Do NOT run until the allowance has reset, the scoped count is reported, and the client has
+# authorised the exact budget in writing (client D3/D9). Not resumable yet (D11 pending): do not run.
 on:
   workflow_dispatch:
     inputs:
+      export_budget_mb:
+        description: "EXACT budget the client authorised after the scoped count (no default; sizing is rows x 1000 x 1.2)"
+        required: true
       neon_transfer_before_bytes:
         description: "Neon console 'public network transfer' reading in bytes BEFORE this run"
         required: true
@@ -13,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
-      EGRESS_BUDGET_MB: ${{ vars.SNAPSHOT_BUDGET_MB || '400' }}
+      EGRESS_BUDGET_MB: ${{ inputs.export_budget_mb }}
       NEON_TRANSFER_BEFORE_BYTES: ${{ inputs.neon_transfer_before_bytes }}
     timeout-minutes: 30
     steps:
