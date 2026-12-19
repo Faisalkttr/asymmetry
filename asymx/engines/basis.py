@@ -213,10 +213,31 @@ class BasisRegistry:
     def as_dict(self):
         return [e.to_dict() for e in self.entries()]
 
+    # ---- blocking vs warning partition -----------------------------------
+    # Every entry has >= 1 kind (scan skips empty groups), so each entry is
+    # either blocking (any non-warning kind) or warning-only (all kinds
+    # sub-material). Mutually exclusive and exhaustive:
+    #     len(reg) == n_blocking() + n_warning_only()
+    def blocking_entries(self):
+        return [e for e in self._e.values()
+                if any(k != FLAG_WARNING_SUB_MATERIAL for k in e.kinds)]
+
+    def warning_entries(self):
+        return [e for e in self._e.values()
+                if e.kinds and all(k == FLAG_WARNING_SUB_MATERIAL for k in e.kinds)]
+
+    def n_blocking(self):
+        return len(self.blocking_entries())
+
+    def n_warning_only(self):
+        return len(self.warning_entries())
+
     def _get(self, tag, period_start, period_end, unit):
         return self._e.get((_key(tag), _key(unit), _s(period_start), _s(period_end)))
 
     def blocking(self, tag, period_start, period_end, unit="USD", filed_at=None):
+        """Reason code if THIS observation's basis is unresolved, else None.
+        Sub-material warnings never block."""
         e = self._get(tag, period_start, period_end, unit)
         if e is None:
             return None
