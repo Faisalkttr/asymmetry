@@ -3,7 +3,11 @@ on:
   workflow_dispatch:
 jobs:
   smoke:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      EGRESS_BUDGET_MB: ${{ vars.EGRESS_BUDGET_MB || '50' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

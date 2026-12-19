@@ -5,7 +5,10 @@ on:
       mode: { description: "snapshot or compare", default: "snapshot" }
 jobs:
   run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

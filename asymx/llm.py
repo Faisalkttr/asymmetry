@@ -1,4 +1,6 @@
 import os, json, time, datetime as dt, requests, psycopg
+from psycopg.rows import tuple_row
+from asymx import egress_guard
 
 PROVIDERS = [  # order = preference; models are CONFIG, verified against your dashboards at setup
     ("gemini", "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -15,14 +17,14 @@ class LLMUnavailable(Exception): ...
 class Router:
     def __init__(self, dsn): self.dsn = dsn
     def _budget(self, provider):
-        with psycopg.connect(self.dsn) as c:
+        with egress_guard.connect(self.dsn, row_factory=tuple_row) as c:
             c.execute("INSERT INTO llm_budget(day,provider) VALUES (%s,%s) ON CONFLICT DO NOTHING",
                       (dt.date.today(), provider))
             n = c.execute("SELECT calls FROM llm_budget WHERE day=%s AND provider=%s",
                           (dt.date.today(), provider)).fetchone()[0]
             return n < DAILY_CALL_CAP[provider]
     def _spend(self, provider, tokens):
-        with psycopg.connect(self.dsn) as c:
+        with egress_guard.connect(self.dsn, row_factory=tuple_row) as c:
             c.execute("UPDATE llm_budget SET calls=calls+1, tokens=tokens+%s WHERE day=%s AND provider=%s",
                       (tokens, dt.date.today(), provider))
     def json_call(self, system: str, user: str, schema_cls, est_tokens: int):

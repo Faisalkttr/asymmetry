@@ -7,7 +7,10 @@ on:
 
 jobs:
   daily:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4

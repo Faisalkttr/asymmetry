@@ -13,8 +13,9 @@ import os, sys, json
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import date, datetime, timezone
 import psycopg
+from psycopg.rows import tuple_row
 from asymx.config import S
-from asymx import store, archive, archive_facts as A
+from asymx import store, archive, egress_guard, archive_facts as A
 
 BATCH = 5000
 
@@ -106,7 +107,7 @@ def delete(obj, before, confirm):
             print(f"deleted {ch['year']}: {len(ids):,} ids")
     obj.put(A.deleted_key(before), json.dumps(dict(manifest_sha256=msha, rows_deleted=deleted,
             deleted_at=datetime.now(timezone.utc).isoformat())).encode(), "application/json")
-    with psycopg.connect(S.neon_dsn, autocommit=True) as c:      # plain VACUUM: no extra space
+    with egress_guard.connect(S.neon_dsn, row_factory=tuple_row, autocommit=True) as c:      # plain VACUUM: no extra space
         c.execute("VACUUM (ANALYZE) facts_raw")
     print(f"deleted {deleted:,} rows (expected {man['total_rows']:,}) · VACUUM done")
     if deleted != man["total_rows"]:

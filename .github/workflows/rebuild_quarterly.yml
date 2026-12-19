@@ -2,7 +2,10 @@ name: rebuild_quarterly
 on: [workflow_dispatch]
 jobs:
   run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

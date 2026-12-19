@@ -1,8 +1,9 @@
-import psycopg
-from psycopg.rows import dict_row
+from asymx import egress_guard
+
 
 def conn(dsn):
-    return psycopg.connect(dsn, row_factory=dict_row)
+    """Every database connection goes through the egress guard (pause switch + byte meter)."""
+    return egress_guard.connect(dsn)
 
 def init_schema(dsn, path="sql/schema.sql"):
     with open(path) as f:
