@@ -157,7 +157,7 @@ def main():
                     print(f"        {p['value_1']:,.0f} ({p['accession_1']}, {p['filed_1']}) vs "
                           f"{p['value_2']:,.0f} ({p['accession_2']}, {p['filed_2']}) "
                           f"ratio={p['ratio']} kind={p['kind']} blocking={p['is_blocking']}")
-                print(f"        scale={e.scale_used} M={e.materiality_used}")
+                print(f"        scale={e.scale_used} M={e.materiality_used} basis={e.scale_basis}")
         else:
             print("  basis discontinuities: 0")
 

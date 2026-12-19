@@ -34,6 +34,11 @@ FLAG_ZERO = "BASIS_ZERO_CHANGE"
 FLAG_WARNING_SUB_MATERIAL = "BASIS_WARNING_SUB_MATERIAL"
 
 REASON_TTM = "TTM_BASIS_MAY_DIFFER"
+# D6/D10 (client, quality-v1.2): how the materiality scale was obtained.
+SCALE_PERIOD_MATCHED = "PERIOD_MATCHED"      # scale taken from the same historical period
+SCALE_CURRENT_FALLBACK = "CURRENT_FALLBACK"  # today's scale applied to a historical period
+SCALE_NONE = "NONE"                          # no scale at all; $100,000 floor only
+REASON_SCALE_UNVERIFIED = "MATERIALITY_SCALE_UNVERIFIED"
 REASON_ASSETS = "BASIS_MIXED_IN_AVERAGE"
 REASON_INCOMPLETE = "BASIS_REPLACEMENT_INCOMPLETE"
 REASON_BOUNDARY = "ENTITY_CHANGE_BOUNDARY_CROSSED"
@@ -183,6 +188,12 @@ class Entry:
     scale_used: float | None = None
     materiality_used: float | None = None
     segment: str | None = None
+    scale_basis: str = SCALE_NONE
+    scale_source: str = ""
+
+    @property
+    def scale_verified(self):
+        return self.scale_basis == SCALE_PERIOD_MATCHED
 
     def to_dict(self):
         return dict(cik=self.cik, tag=self.tag, unit=self.unit,
@@ -192,7 +203,8 @@ class Entry:
                     verification_status=self.status, verification=dict(self.verification),
                     compared_tier=self.compared_tier, forms=list(self.forms),
                     scale_used=_num(self.scale_used), materiality_used=_num(self.materiality_used),
-                    segment=self.segment)
+                    segment=self.segment, scale_basis=self.scale_basis,
+                    scale_source=self.scale_source, scale_verified=self.scale_verified)
 
 
 class BasisRegistry:
@@ -250,6 +262,16 @@ class BasisRegistry:
             return REASON_BOUNDARY
         return REASON_TTM
 
+    def scale_unverified(self, obs):
+        """D10: True if any leg sits on a flagged key whose materiality scale was not
+        period-matched. Applies to blocking AND warning entries: an unverified scale
+        means the sub-material verdict itself cannot be trusted."""
+        for o in obs:
+            e = self._get(o.tag, o.period_start, o.period_end, o.unit)
+            if e is not None and not e.scale_verified:
+                return True
+        return False
+
     def crosses_boundary(self, obs):
         for e in self._e.values():
             if e.status != VERIFIED_ENTITY_CHANGE:
@@ -299,16 +321,24 @@ def scan(rows, asof, scales=None, verifications=None, segments=None):
         if len(obs) < 2:
             continue
         cik, taxonomy, tag, unit, ps, pe, dim = key
-        scale_val = None
+        scale_val, scale_basis, scale_source = None, SCALE_NONE, ""
         if scales and cik in scales:
             c = scales[cik]
-            cat = SCALE_CATEGORIES.get(tag)
-            if cat == "revenue":
-                scale_val = c.get("revenue")
-            elif cat == "assets":
-                scale_val = c.get("assets")
-            elif cat == "revenue_or_assets":
-                scale_val = c.get("revenue") or c.get("assets")
+            resolver = c.get("resolver")
+            if resolver is not None:
+                # D6: period-matched, independent of the disputed observation itself
+                scale_val, scale_basis, scale_source = resolver(tag, ps, pe)
+            else:
+                # legacy dict of CURRENT figures: never period-matched, so always labelled
+                cat = SCALE_CATEGORIES.get(tag)
+                if cat == "revenue":
+                    scale_val = c.get("revenue")
+                elif cat == "assets":
+                    scale_val = c.get("assets")
+                elif cat == "revenue_or_assets":
+                    scale_val = c.get("revenue") or c.get("assets")
+                if scale_val is not None:
+                    scale_basis, scale_source = SCALE_CURRENT_FALLBACK, "current scale (legacy)"
         materiality = compute_materiality(scale_val)
         v = ver.get((cik, tag, ps, pe)) or {}
         status = v.get("status", UNVERIFIED)
@@ -340,5 +370,6 @@ def scan(rows, asof, scales=None, verifications=None, segments=None):
                              status=status, verification=dict(v), compared_tier=tmin,
                              forms=sorted({_key(r.get("form")) for r in usable}),
                              scale_used=_num(scale_val), materiality_used=_num(materiality),
-                             segment=used_segments.get(cik)))
+                             segment=used_segments.get(cik),
+                             scale_basis=scale_basis, scale_source=scale_source))
     return BasisRegistry(entries, segments=used_segments)

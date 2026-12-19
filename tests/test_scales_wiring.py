@@ -22,7 +22,9 @@ def test_scales_for_reads_revenue_and_assets():
 
 
 def test_scales_for_missing_inputs_are_none_not_zero():
-    assert Q.scales_for(FactSet([], "2026-03-01")) == {"revenue": None, "assets": None}
+    sc = Q.scales_for(FactSet([], "2026-03-01"))
+    assert (sc["revenue"], sc["assets"]) == (None, None)
+    assert sc["resolver"]("Revenues", "2025-01-01", "2025-12-31")[:2] == (None, B.SCALE_NONE)
 
 
 def test_relative_materiality_changes_the_threshold():

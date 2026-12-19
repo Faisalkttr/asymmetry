@@ -157,16 +157,129 @@ def _revenue_ttm(fs):
     return None, False
 
 
-def scales_for(fs):
-    """Company scale for basis materiality (Decision A): TTM revenue and latest total assets.
-    Either may be None; basis.compute_materiality then falls back to the $100,000 floor.
-    Read with latest-filing selection, so a discontinuous history can distort it; it only
-    sets a materiality threshold, never a factor value."""
+PERIOD_WINDOW_DAYS = 31      # a fiscal year "contains" a period end within this slack
+ASSET_WINDOW_DAYS = 100      # nearest balance-sheet date for an assets scale
+
+
+def _current_scale(fs):
     rev, _ = _revenue_ttm(fs)
     inst = [o for o in fs._cand(ASSETS, "USD") if not o.period_start]
     assets = max(inst, key=lambda o: o.period_end) if inst else None
     return {"revenue": rev.value if rev is not None else None,
             "assets": assets.value if assets is not None else None}
+
+
+def scales_for(fs):
+    """Company scale for basis materiality (Decision A, D6), as a dict:
+    revenue / assets   CURRENT figures (TTM revenue, latest total assets). Kept for the
+                       labelled fallback and for reporting; NOT period-matched.
+    resolver           callable(tag, period_start, period_end) -> (value, basis, source),
+                       the D6 period-matched lookup (see resolve_scale).
+    It only sets a materiality threshold, never a factor value."""
+    cur = _current_scale(fs)
+    cur["resolver"] = lambda tag, ps, pe: resolve_scale(fs, tag, ps, pe, cur)
+    return cur
+
+
+def _near(pe_a, pe_b, days):
+    return abs((_d(pe_a) - _d(pe_b)).days) <= days
+
+
+def resolve_scale(fs, tag, period_start, period_end, current=None):
+    """D6: materiality scale for the HISTORICAL period of the observation under test.
+
+    Order (each step returns the LOWER of competing versions, so a disagreement can only
+    make the guard stricter, never looser):
+      1. annual revenue of the fiscal year containing the period, from a revenue tag OTHER
+         than the one in dispute (a disputed revenue never sets its own threshold);
+      2. total assets at the nearest balance-sheet date within 100 days (for an Assets key,
+         a different date, never its own observation);
+      3. the CURRENT scale, labelled CURRENT_FALLBACK;
+      4. nothing: (None, NONE) and the caller uses the $100,000 floor.
+    Only steps 1 and 2 are PERIOD_MATCHED."""
+    cat = B.SCALE_CATEGORIES.get(tag)
+    pe = str(period_end)[:10]
+    pe_start = str(period_start)[:10] if period_start else None
+
+    def annual_rev():
+        vals = []
+        for t in REV_TAGS:
+            if t == tag:
+                continue
+            for pe_a, o in _annual(fs, t).items():
+                if o.period_start and _d(o.period_start) - timedelta(days=PERIOD_WINDOW_DAYS) \
+                        <= _d(pe) <= _d(pe_a) + timedelta(days=PERIOD_WINDOW_DAYS) and o.value > 0:
+                    vals.append((abs((_d(pe_a) - _d(pe)).days), o.value, t, pe_a))
+        if not vals:
+            return None
+        best = min(v[0] for v in vals)
+        pick = [v for v in vals if v[0] == best]
+        v = min(pick, key=lambda x: x[1])
+        return v[1], f"annual {v[2]} FY ending {v[3]}"
+
+    def assets_near():
+        cands = []
+        for o in fs._cand(ASSETS, "USD"):
+            if o.period_start or o.value <= 0:
+                continue
+            if tag == ASSETS and o.period_end == pe:
+                continue                      # never the disputed date itself
+            if _near(o.period_end, pe, ASSET_WINDOW_DAYS):
+                cands.append((abs((_d(o.period_end) - _d(pe)).days), o.value, o.period_end))
+        if not cands:
+            return None
+        best = min(c[0] for c in cands)
+        v = min((c for c in cands if c[0] == best), key=lambda x: x[1])
+        return v[1], f"total assets at {v[2]}"
+
+    if cat == "assets":
+        order = (assets_near, annual_rev)
+    else:
+        order = (annual_rev, assets_near)
+    for fn in order:
+        got = fn()
+        if got is not None:
+            return got[0], B.SCALE_PERIOD_MATCHED, got[1]
+    cur = current if current is not None else _current_scale(fs)
+    if cat == "revenue":
+        v = cur.get("revenue")
+    elif cat == "assets":
+        v = cur.get("assets")
+    else:
+        v = cur.get("revenue") or cur.get("assets")
+    if v is not None:
+        return v, B.SCALE_CURRENT_FALLBACK, "current scale applied to a historical period"
+    return None, B.SCALE_NONE, "no scale available; $100,000 floor only"
+
+
+def _scale_caveat(fs, reg, tags, assets_ends=()):
+    """D10: reason list when a computable factor leans on a flagged key whose scale is not
+    period-matched. Empty when there is no registry, no flagged leg, or the scale is verified."""
+    if reg is None or len(reg) == 0:
+        return []
+    legs = []
+    for tag in tags:
+        o, _, parts = fs.ttm(tag)
+        legs.extend(parts if parts else ([o] if o is not None else []))
+    for pe in assets_ends:
+        o = _instant_on(fs, ASSETS, pe)
+        if o is not None:
+            legs.append(o)
+    return [B.REASON_SCALE_UNVERIFIED] if reg.scale_unverified(legs) else []
+
+
+def _apply_caveat(state, reasons):
+    """AVAILABLE -> PARTIAL; PARTIAL stays PARTIAL; UNKNOWN / NOT_APPLICABLE untouched.
+    Never upgrades. The flag is added so the reason survives in the output."""
+    if not reasons or state.state not in ("AVAILABLE", "PARTIAL"):
+        return state
+    state.state = "PARTIAL"
+    for r in reasons:
+        if r not in state.flags:
+            state.flags.append(r)
+        if r not in state.reasons:
+            state.reasons.append(r)
+    return state
 
 
 def _aligned(*obs):
@@ -490,9 +603,22 @@ def evaluate_tier1(fs, ticker=None, basis=None):
     cc = cash_conversion(fs, ticker, basis)
     om = operating_margin(fs, basis=basis)
     sb = sbc_burden(fs, ticker, basis)
+    ac = accruals(fs, basis)
+    # D10: a computable factor that leans on a flagged key with an unverified materiality scale
+    # is PARTIAL / MATERIALITY_SCALE_UNVERIFIED. Factors the basis guard already blocked stay
+    # UNKNOWN / TTM_BASIS_MAY_DIFFER (the caveat never touches UNKNOWN).
+    fy_ends = sorted(_annual(fs, NI))[-2:]
+    cav = lambda tags, ends=(): _scale_caveat(fs, basis, tags, ends)
+    _apply_caveat(ac, cav([NI, OCF], fy_ends))
+    _apply_caveat(cc["cfo"], cav([NI, OCF]))
+    _apply_caveat(cc["fcf"], cav([NI, OCF, CAPEX]))
+    _apply_caveat(om["current"], cav([EBIT] + list(REV_TAGS)))
+    _apply_caveat(om["trend"], cav([EBIT] + list(REV_TAGS)))
+    _apply_caveat(sb["revenue"], cav([SBC] + list(REV_TAGS)))
+    _apply_caveat(sb["cfo"], cav([SBC, OCF]))
     out = {"formula_version": FORMULA_VERSION, "asof": fs.asof, "specialist_status": None,
            "basis_discontinuities": len(basis) if basis is not None else 0,
-           "accruals": accruals(fs, basis).to_dict(),
+           "accruals": ac.to_dict(),
            "cfo_conversion": cc["cfo"].to_dict(), "fcf_conversion": cc["fcf"].to_dict(),
            "operating_margin_current": om["current"].to_dict(),
            "operating_margin_trend": om["trend"].to_dict(),

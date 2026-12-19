@@ -123,9 +123,10 @@ def test_pre_registered_moves_are_listed_and_not_predicted():
     assert BASE["quality"]["basis_guard"]["discontinuous_economic_keys"] == 1287
 
 
-def test_report_scale_block_does_not_claim_period_matched_scale():
+def test_report_scale_block_states_d6_status_and_tallies_basis():
     s = open(os.path.join(os.path.dirname(__file__), "..", "jobs", "measure_quality_tier1.py")).read()
-    assert "D6" in s and "NOT yet implemented" in s
+    assert "D6, IMPLEMENTED" in s and "NOT yet implemented" not in s
+    assert "MATERIALITY_SCALE_UNVERIFIED" in s and "scale basis across flagged keys" in s
 
 
 def test_exit_code_contract():

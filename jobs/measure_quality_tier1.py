@@ -175,7 +175,7 @@ def main():
         reg = flagged[t]
         for e in reg.entries()[:3]:
             print(f"    {t} {e.tag} {e.period_start or '(instant)'}..{e.period_end} kinds={e.kinds} status={e.status} "
-                  f"scale={e.scale_used} M={e.materiality_used}")
+                  f"scale={e.scale_used} M={e.materiality_used} basis={e.scale_basis}")
     blocked = [(t, f) for t in results for f in FACTORS
                if any(x in results[t][f]["reasons"] for x in
                       (B.REASON_TTM, B.REASON_ASSETS, B.REASON_INCOMPLETE, B.REASON_BOUNDARY))]
@@ -249,12 +249,17 @@ def main():
           f"ratio threshold {B.RATIO_THRESHOLD}x; zero tolerance ${B.ZERO_TOLERANCE_USD:,.0f}")
     for cat in ("revenue", "assets", "revenue_or_assets"):
         print(f"  scale = {cat}: " + ", ".join(sorted(t for t, c in B.SCALE_CATEGORIES.items() if c == cat)))
-    print("  scale = TTM revenue (revenue tags) or latest total assets; scale and M per flagged key are listed below.")
-    print("  NOTE: scale here is CURRENT-period TTM revenue / latest assets. The client's period-matched")
-    print("  scale rule (D6) is approved but NOT yet implemented; this block does not claim compliance.")
-    print("  fallback: revenue-type tags use revenue scale ONLY; if revenue is missing, M = $100,000")
-    print("  (no assets fallback). Only OCF and capex fall back revenue -> assets. $100,000 is the")
-    print("  lowest M, so companies without a revenue scale get the strictest blocking floor.")
+    print("  scale (D6, IMPLEMENTED, quality-v1.2): taken from the SAME historical period as the key:")
+    print("  annual revenue of the fiscal year (a revenue tag other than the one in dispute), else total")
+    print("  assets at the nearest balance-sheet date. A disputed figure never sets its own threshold.")
+    print("  Otherwise the CURRENT scale is used and labelled CURRENT_FALLBACK; with no scale at all the")
+    print("  $100,000 floor applies. Anything not PERIOD_MATCHED is MATERIALITY_SCALE_UNVERIFIED (D10):")
+    print("  a computable factor becomes PARTIAL; a blocking discontinuity stays UNKNOWN / TTM_BASIS_MAY_DIFFER.")
+    basis_tally = Counter(e.scale_basis for reg in regs.values() for e in reg.entries())
+    n_unv = sum(1 for reg in regs.values() for e in reg.entries() if not e.scale_verified)
+    print("  scale basis across flagged keys: " + (", ".join(
+        f"{k} {n}" for k, n in sorted(basis_tally.items())) or "none flagged"))
+    print(f"  flagged keys with MATERIALITY_SCALE_UNVERIFIED: {n_unv}")
     print("\n=== PARAMETER STATUS (see Decision log 17 Dec 2026) ===")
     for name, val, status in PROVISIONAL_PARAMETERS:
         print(f"  {name}: {val} [{status}]")
