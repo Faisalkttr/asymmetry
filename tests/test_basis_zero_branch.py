@@ -1,14 +1,22 @@
 """Zero-branch regression (18 Dec): straddling the materiality floor is not a
-zero-to-material change. Reviewer-reported defect: 4.9M vs 5.1M with M=5M blocked."""
+zero-to-material change. Reviewer-reported defect: 4.9M vs 5.1M with M=5M blocked.
+
+FIXTURE CIK IS DELIBERATELY NEUTRAL. CIK 1567900 is ALOY and is registered in
+CONTINUITY_SEGMENTS with boundary 2026-02-24; using it here makes segment
+filtering silently drop pre-boundary rows, so a scan test can pass because a leg
+vanished rather than because the rule fired. See the control test below.
+Segment behaviour is tested in test_continuity_segments.py.
+"""
 import os, sys
 from decimal import Decimal
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.engines import basis as B
 
 M5 = Decimal("5000000")
+FIXTURE_CIK = "9999999"          # not a registered continuity segment
 
 
-def row(tag, v, start, end, filed, acc, cik="1567900"):
+def row(tag, v, start, end, filed, acc, cik=FIXTURE_CIK):
     return dict(cik=cik, taxonomy="us-gaap", tag=tag, unit="USD", value=v,
                 period_start=start, period_end=end, filed_at=filed, accession=acc,
                 dimension_key="", form="10-Q")
@@ -47,20 +55,34 @@ def test_sign_reversal_below_materiality_is_warning():
 
 
 def test_scan_straddle_creates_no_entry():
-    scales = {"1567900": {"revenue": Decimal("1000000000")}}  # M = 5,000,000
+    scales = {FIXTURE_CIK: {"revenue": Decimal("1000000000")}}   # M = 5,000,000
     rows = [row("NetIncomeLoss", 4_900_000, "2025-01-01", "2025-09-30", "2025-11-01", "A"),
             row("NetIncomeLoss", 5_100_000, "2025-01-01", "2025-09-30", "2026-11-01", "B")]
     reg = B.scan(rows, "2026-12-18", scales=scales)
     assert len(reg) == 0
 
 
+def test_scan_fixture_reaches_comparison_control():
+    """Control for the straddle test above. Same fixture shape, values that MUST
+    flag at the same scale. If this ever returns 0 entries, the straddle test's
+    pass is meaningless — rows are being dropped before comparison."""
+    scales = {FIXTURE_CIK: {"revenue": Decimal("1000000000")}}   # M = 5,000,000
+    rows = [row("NetIncomeLoss", 10_000_000, "2025-01-01", "2025-09-30", "2025-11-01", "A"),
+            row("NetIncomeLoss", 20_000_000, "2025-01-01", "2025-09-30", "2026-11-01", "B")]
+    reg = B.scan(rows, "2026-12-18", scales=scales)
+    assert len(reg) == 1
+    assert B.FLAG_CHANGE in reg.entries()[0].kinds
+    assert reg.n_blocking() == 1 and reg.n_warning_only() == 0
+
+
 def test_scan_zero_to_material_still_entries_and_blocks():
-    scales = {"1567900": {"revenue": Decimal("1000000000")}}
+    scales = {FIXTURE_CIK: {"revenue": Decimal("1000000000")}}
     rows = [row("NetIncomeLoss", 0, "2025-01-01", "2025-09-30", "2025-11-01", "A"),
             row("NetIncomeLoss", 5_100_000, "2025-01-01", "2025-09-30", "2026-11-01", "B")]
     reg = B.scan(rows, "2026-12-18", scales=scales)
     assert len(reg) == 1
     assert reg.blocking("NetIncomeLoss", "2025-01-01", "2025-09-30") == B.REASON_TTM
+
 
 def test_registry_separates_blocking_from_warnings():
     rows = [row("Revenues", 10_000_000, "2024-01-01", "2024-12-31", "2025-02-01", "a1"),
