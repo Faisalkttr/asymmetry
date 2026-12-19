@@ -223,7 +223,11 @@ class FactSet:
                  and abs(o.days() - y.days()) <= YTD_LENGTH_TOLERANCE_DAYS]
         # A candidate shadowed by a longer period that ends the same day and starts earlier is a
         # successor stub (the pit.py SUCCESSOR_STUB_SUSPECTED pattern), never a prior-year leg.
-        prior = [o for o in prior if not any(
+        # EXCEPTION: a candidate that starts exactly on the annual period's start is by construction
+        # in the same fiscal-year lineage, so it cannot be a successor stub (a stub starts after
+        # the annual start). Without this, a longer calendar row ending the same day (AMSC's
+        # 273-day period) wrongly discarded the correct 183-day prior-YTD leg.
+        prior = [o for o in prior if str(o.period_start) == str(a.period_start) or not any(
             q.period_end == o.period_end and q.period_start and q.period_start < o.period_start
             and q.days() > o.days() for q in obs)]
         if not prior:

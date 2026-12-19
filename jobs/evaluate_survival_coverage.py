@@ -16,7 +16,7 @@ from datetime import date, datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
-from asymx.facts_source import open_source
+from asymx.facts_source import open_source, print_header
 from asymx.engines import survival_rules as R
 
 ASOF = date.today().isoformat()
@@ -62,7 +62,7 @@ def main():
     n = len(active)
     print("=== SURVIVAL FACTOR COVERAGE (survival-v1.0) ===")
     print(f"asof: {ASOF} | target: {n} companies")
-    print(src.describe())
+    print_header(src)
     if db_b is not None:
         print(f"database now: {_sizes(db_b)}")
         print(f"facts_raw: {fr['n']} rows, {fr['b']} bytes incl. indexes")
@@ -152,12 +152,22 @@ def main():
     if len(errors) > 25:
         print(f"  ... {len(errors) - 25} more")
 
+    cmp_failed = False
+    bpath = os.environ.get("COMPARE_BASELINE", "").strip()
+    if bpath:
+        from asymx import baseline_compare as BC
+        text, cmp_failed = BC.render("survival", BC.compare_survival(stats, BC.load(bpath), n))
+        print("\n" + text)
+
     if not reconciled:
         print("\nFATAL: factor counts do not reconcile to the universe size.")
         raise SystemExit(1)
     if errors:
         print("\nERRORS present: coverage reconciles, but engine/fetch errors must be fixed.")
         raise SystemExit(1)
+    if cmp_failed:
+        print("\nBASELINE COMPARISON: unexplained moves; not accepted.")
+        raise SystemExit(3)
     print("\n=== COVERAGE COMPLETE: reconciled, zero errors ===")
 
 

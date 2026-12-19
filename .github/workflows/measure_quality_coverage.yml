@@ -14,6 +14,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
       - run: python -u jobs/measure_quality_coverage.py | tee quality_coverage_report.txt
+        shell: bash          # pipefail: a failing job must not look green behind tee
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
           SEC_UA: ${{ secrets.SEC_UA }}

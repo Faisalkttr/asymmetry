@@ -6,6 +6,10 @@ on:
         description: "Run id of an export_snapshot run. If set, no database is used."
         required: false
         default: ""
+      compare_baseline:
+        description: "Compare with tests/baseline_2026-12-17.json (fails on unexplained moves)"
+        type: boolean
+        default: false
 jobs:
   run:
     if: ${{ vars.NEON_PAUSED != 'true' || inputs.snapshot_run_id != '' }}
@@ -27,9 +31,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: python -u jobs/evaluate_survival_coverage.py | tee factor_coverage_report.txt
+        shell: bash          # pipefail: a failing job must not look green behind tee
         env:
+          SNAPSHOT_RUN_ID: ${{ inputs.snapshot_run_id }}
+          COMPARE_BASELINE: ${{ inputs.compare_baseline && 'tests/baseline_2026-12-17.json' || '' }}
           NEON_DSN: ${{ inputs.snapshot_run_id == '' && secrets.NEON_DSN || '' }}
       - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
         with:
           name: factor_coverage
           path: factor_coverage_report.txt

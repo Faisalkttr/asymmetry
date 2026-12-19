@@ -108,3 +108,14 @@ def test_fred_frozen_unless_allowed(monkeypatch):
         fred.fetch_vintage("DGS10", "2026-12-19")
     with pytest.raises(fred.MacroIngestDisabled):
         fred.observations("DGS10", "2026-12-19")
+
+
+def test_tee_steps_use_pipefail_shell():
+    """`cmd | tee file` hides a failing cmd (run 50098210757 was green with no output).
+    Every such step must set shell: bash, which enables pipefail."""
+    base = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows")
+    for f in glob.glob(os.path.join(base, "*.yml")):
+        lines = open(f).read().split("\n")
+        for i, line in enumerate(lines):
+            if "- run:" in line and "| tee " in line:
+                assert "shell: bash" in lines[i + 1], f"{os.path.basename(f)} line {i + 1}"

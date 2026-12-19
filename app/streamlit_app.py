@@ -2,6 +2,7 @@
 # Reads facts_raw exclusively. Legacy lossy `facts` table has been dropped.
 
 import html as _html
+import os
 import json
 import time as _time
 import datetime as dt
@@ -184,7 +185,20 @@ SELECT COALESCE(json_agg(t), '[]'::json) FROM (
 """
 
 
+def paused():
+    """Freeze switch (Neon free-plan egress). Truthy: 1/true/yes/on/paused."""
+    v = os.environ.get("NEON_PAUSED", "")
+    if not v:
+        try:
+            v = st.secrets["NEON_PAUSED"]
+        except Exception:
+            v = ""
+    return str(v).strip().lower() in ("1", "true", "yes", "on", "paused")
+
+
 def dsn():
+    if paused():
+        return ""          # defence in depth: no code path below can connect while paused
     try:
         return st.secrets["NEON_DSN"]
     except Exception:
@@ -387,13 +401,18 @@ def funnel_metrics(rows):
                 indeterminate_pct=(100 * indet / total) if total else None)
 
 
+if paused():
+    st.error("**Database paused (NEON_PAUSED is set).** The dashboard shows no figures while the "
+             "Neon freeze is in force. Nothing here is current data. Only the repository owner, "
+             "on the client's instruction, lifts the freeze.")
+    st.stop()
 H, F, QUALS, LIVE = boot()
 M = funnel_metrics(QUALS)
 
 st.markdown(
     '<div class="brand"><h1>◮ ASYM<em>-X</em></h1>'
     + ('<span class="chip live"><i></i>PHASE 1 · FOUNDATION LIVE</span>' if LIVE
-       else '<span class="chip snap">OFFLINE · LAST SNAPSHOT</span>')
+       else '<span class="chip snap">OFFLINE · SAMPLE FIGURES, NOT CURRENT DATA</span>')
     + f'<span class="chip">{dt.date.today():%d %b %Y}</span>'
     + (f'<span class="chip">filings thru {_esc(H["latest"])}</span>' if H.get("latest") else '')
     + '</div>'

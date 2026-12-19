@@ -27,7 +27,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: python -u jobs/handcheck_quality.py | tee handcheck_quality_record.txt
+        shell: bash          # pipefail: a failing job must not look green behind tee
         env:
+          SNAPSHOT_RUN_ID: ${{ inputs.snapshot_run_id }}
           NEON_DSN: ${{ inputs.snapshot_run_id == '' && secrets.NEON_DSN || '' }}
       - uses: actions/upload-artifact@v4
         with:

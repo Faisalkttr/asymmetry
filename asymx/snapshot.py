@@ -75,7 +75,7 @@ ORDER BY cik, tag, unit, period_end, filed_at, accession, raw_fact_id
 """
 
 
-def export(conn, out_dir, asof=None, meter=None):
+def export(conn, out_dir, asof=None, meter=None, extra=None):
     """Read-only export. `conn` is an open connection (egress-metered via store.conn)."""
     asof = asof or dt.date.today()
     os.makedirs(out_dir, exist_ok=True)
@@ -104,7 +104,8 @@ def export(conn, out_dir, asof=None, meter=None):
                 scope="active companies; undimensioned; non-quarantined; filed_at <= asof",
                 companies=dict(rows=n_c, sha256=sha_c),
                 facts=dict(rows=n_f, sha256=sha_f),
-                egress_estimate_bytes=(meter.bytes if meter else None))
+                egress_estimate_bytes=(meter.bytes if meter else None),
+                **(extra or {}))
     with open(os.path.join(out_dir, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1, sort_keys=True)
     return meta

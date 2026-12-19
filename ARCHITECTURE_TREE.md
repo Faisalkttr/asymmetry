@@ -143,3 +143,5 @@ Neon's free plan allows 5 GB of network transfer per month; hitting it suspends 
 - **`EGRESS_BUDGET_MB`** (default 50 for read-only jobs): the job stops if its own fetched volume passes the budget. Each run prints an `EGRESS_ESTIMATE` line. It is an estimate, not Neon's figure.
 - **`ALLOW_MACRO_INGEST`** (unset by default): FRED/macro fetching is refused unless this is `true`, so another trigger path cannot bypass the pause.
 - Do not add a workflow that holds `NEON_DSN` without the pause gate; `tests/test_egress_guard.py` fails if you do, and also requires new workflows to be classified as read-only (with a budget) or as writers.
+
+Also: `RUNBOOK_RESET_DAY.md` (checklist for the first post-reset run), `asymx/baseline_compare.py` + `tests/baseline_2026-12-17.json` (compare mode: set `compare_baseline` on the coverage workflows; exit 3 on unexplained moves), `quality_tier1_verification_queue.csv` (aging of unverified discontinuities).

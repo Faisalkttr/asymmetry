@@ -17,7 +17,7 @@ from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
-from asymx.facts_source import open_source
+from asymx.facts_source import open_source, print_header
 from asymx.engines import quality_rules as Q
 from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
@@ -132,7 +132,7 @@ def show(tag, res, why, cik):
 def main():
     global SRC
     SRC = open_source()
-    print(SRC.describe())
+    print_header(SRC)
     cos = {r["ticker"]: r for r in SRC.companies() if r["ticker"] in TICKERS}
     print(f"=== QUALITY TIER 1 HAND-CHECK · as-of {ASOF} · locked: {', '.join(TICKERS)} ===")
     print(f"policy {Q.FORMULA_VERSION} · basis guard quality-v1.1 active")

@@ -187,3 +187,48 @@ def test_export_has_no_tag_filter():
     """The snapshot carries ALL tags present in facts_raw (Tier 2/3 need them)."""
     assert "tag =" not in SN.FACTS_SQL and "ANY(%s)" in SN.FACTS_SQL.split("cik")[1][:20]
     assert "tags" not in SN.export.__code__.co_varnames
+
+
+def test_open_source_fails_closed_when_paused_without_snapshot():
+    from asymx import egress_guard
+    with pytest.raises(FS.FactsSourceConfigError, match="NEON_PAUSED"):
+        FS.open_source({"NEON_PAUSED": "true"}, dsn="postgres://x")
+
+
+def test_open_source_snapshot_works_while_paused(tmp_path):
+    out, _ = _export(tmp_path)
+    src = FS.open_source({"NEON_PAUSED": "true", "FACTS_SNAPSHOT": out})
+    assert src.kind == "snapshot"
+
+
+def test_dashboard_cannot_connect_while_paused():
+    s = open(os.path.join(os.path.dirname(__file__), "..", "app", "streamlit_app.py")).read()
+    assert "def paused()" in s and "st.stop()" in s
+    assert s.index("if paused():\n    st.error") < s.index("H, F, QUALS, LIVE = boot()")
+    assert "NOT CURRENT DATA" in s
+
+
+def test_quality_job_writes_verification_queue_and_header(tmp_path, monkeypatch, capsys):
+    import importlib, sys
+    facts = [
+        _fact(1, 1, "Revenues", "20000000", "2025-02-01"),
+        _fact(2, 1, "Revenues", "0", "2025-08-01"),            # zero-to-material: blocking
+        _fact(3, 2, "Revenues", "500", "2025-02-01"),
+        _fact(4, 2, "Revenues", "3000", "2025-08-01"),         # sub-material: warning
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "FACTS", facts)
+    out, _ = _export(tmp_path)
+    monkeypatch.setenv("FACTS_SNAPSHOT", out)
+    monkeypatch.setenv("SNAPSHOT_RUN_ID", "12345")
+    monkeypatch.delenv("NEON_DSN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    m = importlib.import_module("jobs.measure_quality_tier1")
+    try:
+        m.main()
+    except SystemExit:
+        pass
+    txt = capsys.readouterr().out
+    assert "snapshot_run_id: 12345" in txt and "facts sha256:" in txt
+    assert "VERIFICATION QUEUE" in txt and "warnings (non-blocking" in txt
+    q = (tmp_path / "quality_tier1_verification_queue.csv").read_text()
+    assert "AAA" in q and "blocking" in q and "BBB" in q and "warning" in q

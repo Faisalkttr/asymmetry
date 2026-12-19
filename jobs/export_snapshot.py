@@ -13,7 +13,12 @@ from asymx import store, snapshot, egress_guard
 def main():
     out = os.environ.get("SNAPSHOT_DIR", "snapshot")
     with store.conn(S.neon_dsn) as c:
-        meta = snapshot.export(c, out, meter=egress_guard.METER)
+        # Neon's own meter is manual: record the console reading taken BEFORE this run
+        # (workflow input) and add the AFTER reading to the runbook record.
+        extra = dict(neon_console_before_bytes=os.environ.get("NEON_TRANSFER_BEFORE_BYTES") or None,
+                     snapshot_run_id=os.environ.get("GITHUB_RUN_ID") or None,
+                     code_commit=os.environ.get("GITHUB_SHA") or None)
+        meta = snapshot.export(c, out, meter=egress_guard.METER, extra=extra)
     size = sum(os.path.getsize(os.path.join(out, f)) for f in os.listdir(out))
     print(f"snapshot written to {out}: {meta['facts']['rows']:,} fact rows, "
           f"{meta['companies']['rows']} companies, {size/1e6:.1f} MB on disk")

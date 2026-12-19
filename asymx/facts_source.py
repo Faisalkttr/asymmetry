@@ -37,6 +37,20 @@ class SnapshotSource:
         return out
 
 
+def print_header(src, env=None):
+    """Tie every report to its transport: source kind, snapshot run id and checksum, and the
+    export's own egress estimate. This job's own estimate prints at exit (egress_guard)."""
+    e = os.environ if env is None else env
+    print(src.describe())
+    if src.kind == "snapshot":
+        m = src.snap.meta
+        print(f"snapshot_run_id: {e.get('SNAPSHOT_RUN_ID') or 'not recorded'} | "
+              f"facts sha256: {m['facts']['sha256'][:16]}... | "
+              f"export egress estimate: {((m.get('egress_estimate_bytes') or 0) / 1e6):.1f} MB")
+    else:
+        print("snapshot_run_id: none (live scoped reads; this job's egress estimate prints at exit)")
+
+
 class DbSource:
     kind = "database"
 
@@ -90,11 +104,21 @@ class DbSource:
         return out
 
 
+class FactsSourceConfigError(RuntimeError):
+    """Raised before any connect attempt when no usable source is configured."""
+
+
 def open_source(env=None, dsn=None):
     e = os.environ if env is None else env
     path = str(e.get("FACTS_SNAPSHOT", "")).strip()
     if path:
         return SnapshotSource(path)
+    from asymx import egress_guard
+    if egress_guard.is_paused(e):
+        raise FactsSourceConfigError(
+            "NEON_PAUSED is set and FACTS_SNAPSHOT is not: there is no source to read. "
+            "Point FACTS_SNAPSHOT at an export_snapshot folder (set snapshot_run_id on the "
+            "workflow). Do not unset NEON_PAUSED without the client's instruction.")
     if dsn is None:
         from asymx.config import S
         dsn = S.neon_dsn

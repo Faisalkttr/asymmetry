@@ -9,7 +9,7 @@ from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
-from asymx.facts_source import open_source
+from asymx.facts_source import open_source, print_header
 from asymx.engines import survival_rules as R
 
 TICKERS = ["FSLR", "BHC", "GRAL"]          # LOCKED before any verdict
@@ -83,7 +83,7 @@ def main():
     global SRC, CO
     SRC = open_source()
     CO = {c["ticker"]: c for c in SRC.companies()}
-    print(SRC.describe())
+    print_header(SRC)
     print(f"HAND-CHECK  asof={ASOF}  policy=survival-v1.0  READ-ONLY  no score\n")
     for t in TICKERS:
         co = CO.get(t)

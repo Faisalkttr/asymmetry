@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 from asymx import storage_guard
-from asymx.facts_source import open_source
+from asymx.facts_source import open_source, print_header
 from asymx.engines import quality_rules as Q
 from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
@@ -132,7 +132,7 @@ def self_check(results, counts, rt, n):
 
 def main():
     src = open_source()
-    print(src.describe())
+    print_header(src)
     cos = sorted(src.companies(), key=lambda r: r["ticker"])
     raw = src.all_rows(asof=ASOF, tags=TAGS)
     db = None
@@ -183,6 +183,33 @@ def main():
     for t, f in sorted(blocked)[:20]:
         print(f"    {t} · {f} · {results[t][f]['reasons']}")
 
+    # ---- verification queue aging: every unverified discontinuity, so reviews cannot rot ----
+    asof_d = date.fromisoformat(ASOF)
+    queue = []
+    for t, reg in sorted(regs.items()):
+        for e in reg.entries():
+            if e.status != B.UNVERIFIED:
+                continue
+            seen = [max(str(p["filed_1"]), str(p["filed_2"])) for p in e.pairs]
+            first_visible = min(seen) if seen else ""
+            days = (asof_d - date.fromisoformat(first_visible[:10])).days if first_visible else ""
+            blocking = any(k != B.FLAG_WARNING_SUB_MATERIAL for k in e.kinds)
+            queue.append((t, e.tag, e.period_start or "(instant)", e.period_end, "|".join(e.kinds),
+                          "blocking" if blocking else "warning", first_visible, days))
+    nblock = sum(1 for q in queue if q[5] == "blocking")
+    print(f"\n=== VERIFICATION QUEUE · UNVERIFIED_DISCONTINUITY: {len(queue)} "
+          f"(blocking {nblock}, warnings {len(queue) - nblock}) ===")
+    print("  days open = days since the conflicting later filing became visible in our data")
+    for q in sorted((q for q in queue if q[5] == "blocking"), key=lambda q: -(q[7] or 0))[:40]:
+        print(f"  {q[0]:<6} {q[1]} {q[2]}..{q[3]} {q[4]} first visible {q[6]} · {q[7]} days open")
+    if nblock > 40:
+        print(f"  ... {nblock - 40} more blocking (see quality_tier1_verification_queue.csv)")
+    with open("quality_tier1_verification_queue.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["ticker", "tag", "period_start", "period_end", "kinds", "blocking",
+                    "first_visible_filed", "days_open"])
+        w.writerows(queue)
+
     print("\n=== WHY NOT AVAILABLE (top reasons per factor) ===")
     for f in FACTORS:
         print(f"  {f}: " + "; ".join(f"{k} ({n})" for k, n in reasons[f].most_common(5)))
@@ -223,6 +250,9 @@ def main():
     for cat in ("revenue", "assets", "revenue_or_assets"):
         print(f"  scale = {cat}: " + ", ".join(sorted(t for t, c in B.SCALE_CATEGORIES.items() if c == cat)))
     print("  scale = TTM revenue (revenue tags) or latest total assets; scale and M per flagged key are listed below.")
+    print("  fallback: revenue-type tags use revenue scale ONLY; if revenue is missing, M = $100,000")
+    print("  (no assets fallback). Only OCF and capex fall back revenue -> assets. $100,000 is the")
+    print("  lowest M, so companies without a revenue scale get the strictest blocking floor.")
     print("\n=== PARAMETER STATUS (see Decision log 17 Dec 2026) ===")
     for name, val, status in PROVISIONAL_PARAMETERS:
         print(f"  {name}: {val} [{status}]")
@@ -261,6 +291,14 @@ def main():
                            r[f]["state"], r[f]["value"], r[f]["band"],
                            "|".join(r[f]["flags"]), "|".join(r[f]["reasons"]))])
 
+    cmp_failed = False
+    bpath = os.environ.get("COMPARE_BASELINE", "").strip()
+    if bpath:
+        from asymx import baseline_compare as BC
+        text, cmp_failed = BC.render("quality", BC.compare_quality(
+            counts, (len(flagged), sum(len(r) for r in flagged.values())), BC.load(bpath), n))
+        print("\n" + text)
+
     problems = self_check(results, counts, rt, n)
     print("\n=== SELF-CHECK ===")
     if problems:
@@ -271,6 +309,8 @@ def main():
     print("  PASS: every factor row sums to the universe; every reason block sums to its state count; "
           "NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
     print("wrote quality_tier1_by_company.csv · read-only, nothing written to the database")
+    if cmp_failed:
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":
