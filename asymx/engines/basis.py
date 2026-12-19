@@ -153,7 +153,13 @@ def compare(v1, v2, materiality=BASE_MATERIALITY_USD):
     if (z1 and m2) or (z2 and m1):
         return FLAG_ZERO, ratio, True
     if ratio is not None and ratio >= RATIO_THRESHOLD:
-        if m1 and m2:
+        # D1 (client, quality-v1.2): Block = (R >= 1.5) and (L >= M) and [(S >= M) or (|V1-V2| >= M)]
+        # R, L, S use absolute values; V1, V2 keep their signs. min(a, b) > 0 here (the zero cases
+        # returned above), so the ratio never divides by zero. Sign reversals between two
+        # material values and zero-to-material changes keep their own branches above.
+        larger, smaller = max(a, b), min(a, b)
+        diff = abs(_dec(v1) - _dec(v2))
+        if larger >= materiality and (smaller >= materiality or diff >= materiality):
             return FLAG_CHANGE, ratio, True
         return FLAG_WARNING_SUB_MATERIAL, ratio, False
     return None, None, False
