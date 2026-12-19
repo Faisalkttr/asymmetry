@@ -160,10 +160,6 @@ def test_debt_maturity_instant_survives_factset():
     assert (len(selected) == 1) == (Y1 in pit.INSTANT_TAGS)
 
 
-@pytest.mark.xfail(strict=False,
-                   reason="pit._rank ties on (filed_at, accession, raw_fact_id); with no "
-                          "raw_fact_id, equal ranks make max() order-dependent. "
-                          "FactSet breaks the tie by value. XPASS means pit is safe.")
 def test_pit_determinism_without_raw_fact_id():
     rows = [row(NI, 5, "2026-03-02", "K", "10-K"),
             row(NI, 9, "2026-03-02", "K", "10-K")]
@@ -175,3 +171,11 @@ def test_pit_determinism_without_raw_fact_id():
         rng.shuffle(s)
         sel, _ = pit.select_asof(s, ASOF)
         assert [o["value"] for o in sel.values()] == ref
+
+
+def test_pit_tiebreak_agrees_with_factset_when_raw_fact_ids_present():
+    r1 = dict(row(NI, 5, "2026-03-02", "K", "10-K"), raw_fact_id=2)
+    r2 = dict(row(NI, 9, "2026-03-02", "K", "10-K"), raw_fact_id=1)   # lower id, higher value
+    selected, _ = pit.select_asof([r1, r2], ASOF)
+    fs = R.FactSet([r1, r2], ASOF)
+    assert [o["value"] for o in selected.values()] == [o.value for o in fs._obs]

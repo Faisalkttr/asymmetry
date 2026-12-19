@@ -67,7 +67,12 @@ def economic_key(obs):
 
 
 def _rank(o):
-    return (_s(o.get("filed_at")), _s(o.get("accession")), int(o.get("raw_fact_id") or 0))
+    """Latest filing, then accession, then VALUE (same tie-break as survival_rules.FactSet),
+    then raw_fact_id. Selection is therefore independent of input order even when
+    raw_fact_id is absent, and agrees with FactSet when it is present."""
+    v = o.get("value")
+    return (_s(o.get("filed_at")), _s(o.get("accession")),
+            "" if v is None else str(_dec(v)), int(o.get("raw_fact_id") or 0))
 
 
 def select_asof(observations, asof):
