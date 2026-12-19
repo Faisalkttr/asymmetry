@@ -32,18 +32,52 @@ def verdicts(rows):
     return {n: v for n, v, _ in rows}
 
 
-def test_baseline_against_itself_has_no_failures_and_known_defects_stay_labelled():
-    q = BC.compare_quality(qcur(), B0, BASE, 500)
-    assert {v for _, v, _ in q} == {"SAME"}
+def test_run_identical_to_baseline_surfaces_no_effect_for_registered_changes():
+    """Registered fixes with zero observable effect may mean the fixes never took effect."""
+    q = verdicts(BC.compare_quality(qcur(), B0, BASE, 500))
+    assert q["registered:r3_lineage"] == q["registered:decision_a"] == "NO_EFFECT"
     s = verdicts(BC.compare_survival(scur(), BASE, 500))
     assert s["Dilution"] == s["Post-filing"] == s["Financing"] == "PRE_EXISTING"
-    assert s["Runway (Op)"] == "SAME"
-    assert not BC.render("survival", BC.compare_survival(scur(), BASE, 500))[1]
+    assert s["registered:evaluator_fix"] == "NO_EFFECT"
+    assert BC.render("survival", BC.compare_survival(scur(), BASE, 500), BASE)[1]       # exits 3
+
+
+def test_cleared_deficits_are_an_effect_and_pass_the_registered_check():
+    cur = scur({"Dilution": {"UNKNOWN": 1}, "Post-filing": {"UNKNOWN": 2}, "Financing": {"UNKNOWN": 2}})
+    s = verdicts(BC.compare_survival(cur, BASE, 500))
+    assert s["Dilution"] == s["Post-filing"] == s["Financing"] == "DEFICIT_CLEARED"
+    assert "registered:evaluator_fix" not in s
+
+
+def test_basis_companies_and_keys_must_agree():
+    # companies fall but keys unchanged: impossible from one registry
+    v = verdicts(BC.compare_quality(qcur(), (B0[0] - 1, B0[1]), BASE, 500))
+    assert v["basis coupling"] == "INVESTIGATE"
+    # more companies than keys moved
+    v = verdicts(BC.compare_quality(qcur(), (B0[0] - 5, B0[1] - 2), BASE, 500))
+    assert v["basis coupling"] == "INVESTIGATE"
+    # consistent fall
+    v = verdicts(BC.compare_quality(qcur(), (B0[0] - 2, B0[1] - 7), BASE, 500))
+    assert "basis coupling" not in v
+    # opposite signs
+    v = verdicts(BC.compare_quality(qcur(), (B0[0] + 1, B0[1] - 1), BASE, 500))
+    assert v["basis coupling"] == "INVESTIGATE"
+
+
+def test_fall_only_rule_is_bound_to_the_registered_change():
+    retired = copy.deepcopy(BASE)
+    retired["pre_registered_expected_moves"] = [m for m in retired["pre_registered_expected_moves"]
+                                                if m["id"] != "decision_a"]
+    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 2, B0[1] + 5), retired, 500))
+    assert up["basis companies"] == "INVESTIGATE"            # a legitimate new entry, not a regression
+    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 2, B0[1] + 5), BASE, 500))
+    assert up["basis companies"] == "REGRESSION"             # while decision_a constrains it
 
 
 def test_unknown_falling_is_expected_move_not_a_silent_pass():
     q = verdicts(BC.compare_quality(qcur({"accruals": {"UNKNOWN": -5, "AVAILABLE": 5}}), B0, BASE, 500))
     assert q["accruals"] == "EXPECTED_MOVE"
+    assert "registered:r3_lineage" not in q                  # accruals is a touched row
 
 
 def test_wrong_direction_quality_move_is_a_regression():
@@ -59,9 +93,9 @@ def test_not_applicable_or_sum_change_is_a_regression():
 
 
 def test_basis_counts_may_only_fall():
-    down = verdicts(BC.compare_quality(qcur(), (B0[0] - 10, B0[1] - 300), BASE, 500))
+    down = verdicts(BC.compare_quality(qcur(), (B0[0] - 10, B0[1] - 30), BASE, 500))
     assert down["basis companies"] == down["basis keys"] == "EXPECTED_MOVE"
-    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 1, B0[1]), BASE, 500))
+    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 1, B0[1] + 1), BASE, 500))
     assert up["basis companies"] == "REGRESSION"
 
 

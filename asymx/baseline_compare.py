@@ -12,12 +12,19 @@ Verdicts per row (never a bare PASS where a known defect or an unexplained move 
 
 Quality rules: UNKNOWN may only fall, AVAILABLE+PARTIAL may only rise, NOT_APPLICABLE and the
 row sum must not change. Basis counts may only fall (Decision A, JAKK clear); a rise fails.
+Registered changes (baseline["pre_registered_expected_moves"]) are checked in BOTH directions:
+a registered change whose rows all stayed put emits NO_EFFECT (treated as INVESTIGATE: the fix may
+not have taken effect, the 16:14 failure class). A direction rule such as "basis counts only fall"
+is bound to its registered change (`constrains`) and does not apply once that change is retired.
+Basis companies and keys come from one registry, so their deltas must agree (same sign, and
+|d companies| <= |d keys|), else INVESTIGATE.
 Survival (untouched by Decision A): any cell move is INVESTIGATE (FactSet.ttm is shared, so the
 AMSC guard may legitimately move a row; it still needs an explanation).
 """
 import json
 
-BAD = {"REGRESSION", "INVESTIGATE"}
+BAD = {"REGRESSION", "INVESTIGATE", "NO_EFFECT"}
+QUIET = {"SAME", "PRE_EXISTING"}
 
 
 def load(path):
@@ -27,6 +34,20 @@ def load(path):
 
 def _vec(counter, order):
     return [int(counter.get(s, 0)) for s in order]
+
+
+def _no_effect(rows, baseline, engine):
+    """A registered change none of whose rows moved did nothing observable: investigate."""
+    verdicts = {n: v for n, v, _ in rows}
+    extra = []
+    for m in baseline.get("pre_registered_expected_moves", []):
+        if m.get("engine") != engine or not m.get("touches"):
+            continue
+        if all(verdicts.get(t, "SAME") in QUIET for t in m["touches"]):
+            extra.append((f"registered:{m['id']}", "NO_EFFECT",
+                          f"none of {m['touches']} moved: the change may not have taken effect "
+                          f"(or the run did not execute it); investigate before accepting"))
+    return extra
 
 
 def compare_quality(current, basis, baseline, n):
@@ -46,16 +67,27 @@ def compare_quality(current, basis, baseline, n):
         if cur[iu] > base[iu] or (cur[ia] + cur[ip]) < (base[ia] + base[ip]):
             out.append((f, "REGRESSION", f"wrong direction: UNKNOWN {base[iu]}->{cur[iu]}, "
                                          f"A+P {base[ia]+base[ip]}->{cur[ia]+cur[ip]}")); continue
-        out.append((f, "EXPECTED_MOVE", f"{base} -> {cur} (explain by rows: Decision A, JAKK, AMSC)"))
+        out.append((f, "EXPECTED_MOVE", f"{base} -> {cur} (explain by rows; check the named ticker's baseline row)"))
     bc, bk = q["basis_guard"]["companies_with_discontinuity"], q["basis_guard"]["discontinuous_economic_keys"]
     cc, ck = basis
+    cons = {}
+    for m in baseline.get("pre_registered_expected_moves", []):
+        cons.update(m.get("constrains", {}))
     for name, b, c in (("basis companies", bc, cc), ("basis keys", bk, ck)):
         if c == b:
             out.append((name, "SAME", str(c)))
-        elif c < b:
-            out.append((name, "EXPECTED_MOVE", f"{b} -> {c} (Decision A relative materiality)"))
+        elif name in cons and c < b:
+            out.append((name, "EXPECTED_MOVE", f"{b} -> {c} (registered: decision_a, fall only)"))
+        elif name in cons:
+            out.append((name, "REGRESSION", f"{b} -> {c}: rises are not allowed while decision_a constrains this row"))
         else:
-            out.append((name, "REGRESSION", f"{b} -> {c}: basis counts may only fall"))
+            out.append((name, "INVESTIGATE", f"{b} -> {c}: no registered change explains a basis move"))
+    dc, dk = cc - bc, ck - bk
+    if (dc or dk) and ((dc > 0) != (dk > 0) or (dc < 0) != (dk < 0) or abs(dc) > abs(dk)):
+        out.append(("basis coupling", "INVESTIGATE",
+                    f"companies {dc:+d} and keys {dk:+d} disagree: both come from one registry "
+                    f"(same sign, |d companies| <= |d keys|); possible counting defect"))
+    out += _no_effect(out, baseline, "quality")
     return out
 
 
@@ -79,6 +111,7 @@ def compare_survival(current, baseline, n):
             out.append((f, "SAME", str(cur))); continue
         out.append((f, "INVESTIGATE", f"{base} -> {cur}: survival is untouched by Decision A; "
                                       f"explain by rows (shared FactSet.ttm fix may apply)"))
+    out += _no_effect(out, baseline, "survival")
     return out
 
 
@@ -87,6 +120,8 @@ def render(title, rows, baseline=None):
     for name, verdict, detail in rows:
         lines.append(f"  {verdict:<16} {name}: {detail}")
     for m in (baseline or {}).get("pre_registered_expected_moves", []):
+        if m.get("engine") != title:
+            continue
         t = ",".join(m["tickers"]) or "run-time"
         lines.append(f"  PRE-REGISTERED   {m['reason']} [{t}]")
     bad = [r for r in rows if r[1] in BAD]

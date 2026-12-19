@@ -153,31 +153,45 @@
  ],
  "pre_registered_expected_moves": [
   {
+   "id": "r3_lineage",
+   "engine": "quality",
    "reason": "R3 fiscal-lineage guard (FactSet.ttm exact-start prior-YTD)",
    "tickers": [
     "AMSC"
    ],
-   "source": "net-income prior_ytd_missing diagnosis of run 50069292883 (1 company); filing check still open",
-   "applies_to": [
-    "quality: net-income-based factors",
-    "survival: TTM-based rows"
-   ]
+   "touches": [
+    "accruals",
+    "cfo_conversion",
+    "fcf_conversion"
+   ],
+   "source": "net-income prior_ytd_missing diagnosis of run 50069292883 (1 company); filing check still open"
   },
   {
+   "id": "decision_a",
+   "engine": "quality",
    "reason": "Decision A relative materiality now applied (never ran live before)",
    "tickers": [],
-   "source": "basis counts may only fall; the size of the fall is NOT predicted and is derived at run time",
-   "applies_to": [
-    "quality: basis companies/keys, UNKNOWN counts"
-   ]
+   "touches": [
+    "basis companies",
+    "basis keys"
+   ],
+   "constrains": {
+    "basis companies": "fall_only",
+    "basis keys": "fall_only"
+   },
+   "source": "raising M can only downgrade or remove entries; the size of the fall is NOT predicted and is derived at run time"
   },
   {
+   "id": "evaluator_fix",
+   "engine": "survival",
    "reason": "Evaluator reconciliation fix (ERROR/SKIPPED counted, no dropped companies)",
    "tickers": [],
-   "source": "baseline known_defects",
-   "applies_to": [
-    "survival: Dilution, Post-filing, Financing -> DEFICIT_CLEARED"
-   ]
+   "touches": [
+    "Dilution",
+    "Post-filing",
+    "Financing"
+   ],
+   "source": "baseline known_defects"
   }
  ]
 }
