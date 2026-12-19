@@ -327,6 +327,19 @@ def main():
     print("  PASS: every factor row sums to the universe; every reason block sums to its state count; "
           "NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
     print("wrote quality_tier1_by_company.csv · read-only, nothing written to the database")
+    from asymx import output_manifest as OM
+    mpath = "quality_tier1_output_manifest.json"
+    if os.path.exists(mpath):
+        os.remove(mpath)            # a fresh job workspace never has one; a local re-run replaces
+    man = OM.build(results, FACTORS, evaluation_date=ASOF, policy_version=Q.FORMULA_VERSION,
+                   calculation_version=Q.FORMULA_VERSION,
+                   code_commit=os.environ.get("GITHUB_SHA"),
+                   snapshot_meta=(src.snap.meta if src.kind == "snapshot" else None),
+                   snapshot_run_id=os.environ.get("SNAPSHOT_RUN_ID") or None,
+                   universe_size=n)
+    OM.write(mpath, man)
+    OM.verify(mpath)
+    print(f"wrote {mpath} · input {man['input']['kind']} · output sha256 {man[OM.CHECKSUM_FIELD][:16]}...")
     if cmp_code:
         raise SystemExit(cmp_code)
 

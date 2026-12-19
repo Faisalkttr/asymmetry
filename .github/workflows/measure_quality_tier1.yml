@@ -59,4 +59,5 @@ jobs:
             quality_tier1_report.txt
             quality_tier1_by_company.csv
             quality_tier1_verification_queue.csv
+            quality_tier1_output_manifest.json
           retention-days: 14
