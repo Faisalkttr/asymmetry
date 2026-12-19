@@ -152,11 +152,11 @@ def main():
     if len(errors) > 25:
         print(f"  ... {len(errors) - 25} more")
 
-    cmp_failed = False
+    cmp_code = 0
     bpath = os.environ.get("COMPARE_BASELINE", "").strip()
     if bpath:
         from asymx import baseline_compare as BC
-        text, cmp_failed = BC.render("survival", BC.compare_survival(stats, BC.load(bpath), n), BC.load(bpath))
+        text, cmp_code = BC.render("survival", BC.compare_survival(stats, BC.load(bpath), n), BC.load(bpath))
         print("\n" + text)
 
     if not reconciled:
@@ -165,9 +165,9 @@ def main():
     if errors:
         print("\nERRORS present: coverage reconciles, but engine/fetch errors must be fixed.")
         raise SystemExit(1)
-    if cmp_failed:
-        print("\nBASELINE COMPARISON: unexplained moves; not accepted.")
-        raise SystemExit(3)
+    if cmp_code:
+        print(f"\nBASELINE COMPARISON: exit {cmp_code} (3 blocked, 2 clean but not certified).")
+        raise SystemExit(cmp_code)
     print("\n=== COVERAGE COMPLETE: reconciled, zero errors ===")
 
 

@@ -19,6 +19,16 @@ Do not unset `NEON_PAUSED` except as step 3, and only on the client's instructio
 8. **One read-only measurement** (in the same reset window): per-table heap/index/TOAST/dead
    tuples; `COUNT(*)` of facts_raw (settles the 1,201,567 vs 1,199,014 difference); the column
    definitions of `storage_history` and `idempotency_snapshot` (compare with `sql/schema.sql`).
+   **Compare-mode exit codes: `0` is not acceptance.**
+   - `0` = identical to the baseline and nothing pending (will not happen on the first run).
+   - `2` = **clean but NOT certified**: rows moved in the allowed direction, or known defects remain.
+     Certification is a manual sign-off recorded with the output; no badge may show this as passed.
+   - `3` = blocked pending investigation (wrong-direction move, unexplained move, NO_EFFECT,
+     basis coupling failure, rejected explanation).
+   For row-level explanations supply `BASELINE_BY_COMPANY` (the 13:55 by-company CSV) and an
+   `EXPLANATIONS` JSON list of {ticker, factor, from, to, reason}; an explanation is accepted only
+   if that company's baseline and current states match it. Without the CSV the report says
+   "NOT VALIDATED".
 9. **Re-enable `daily` last**, and only with the client's go-ahead. `ALLOW_MACRO_INGEST` stays unset.
 
 Snapshot artifacts are kept 30 days (set at upload).

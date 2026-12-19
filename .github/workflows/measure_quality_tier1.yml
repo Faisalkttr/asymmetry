@@ -6,6 +6,14 @@ on:
         description: "Run id of an export_snapshot run. If set, no database is used."
         required: false
         default: ""
+      baseline_by_company:
+        description: "Repo path of the baseline by-company CSV (enables row-level explanation checks)"
+        required: false
+        default: ""
+      explanations:
+        description: "Repo path of a JSON list of {ticker, factor, from, to, reason}"
+        required: false
+        default: ""
       compare_baseline:
         description: "Compare with tests/baseline_2026-12-17.json (fails on unexplained moves)"
         type: boolean
@@ -34,6 +42,8 @@ jobs:
         shell: bash          # pipefail: a failing job must not look green behind tee
         env:
           SNAPSHOT_RUN_ID: ${{ inputs.snapshot_run_id }}
+          BASELINE_BY_COMPANY: ${{ inputs.baseline_by_company }}
+          EXPLANATIONS: ${{ inputs.explanations }}
           COMPARE_BASELINE: ${{ inputs.compare_baseline && 'tests/baseline_2026-12-17.json' || '' }}
           NEON_DSN: ${{ inputs.snapshot_run_id == '' && secrets.NEON_DSN || '' }}
       - name: Output sanity (belt and braces; fails if the report is missing or has no passing self-check)

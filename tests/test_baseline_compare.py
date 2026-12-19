@@ -39,7 +39,7 @@ def test_run_identical_to_baseline_surfaces_no_effect_for_registered_changes():
     s = verdicts(BC.compare_survival(scur(), BASE, 500))
     assert s["Dilution"] == s["Post-filing"] == s["Financing"] == "PRE_EXISTING"
     assert s["registered:evaluator_fix"] == "NO_EFFECT"
-    assert BC.render("survival", BC.compare_survival(scur(), BASE, 500), BASE)[1]       # exits 3
+    assert BC.render("survival", BC.compare_survival(scur(), BASE, 500), BASE)[1] == 3
 
 
 def test_cleared_deficits_are_an_effect_and_pass_the_registered_check():
@@ -112,7 +112,7 @@ def test_survival_deficit_cleared_and_unexplained_move():
 def test_render_fails_on_investigate_or_regression():
     text, bad = BC.render("quality", BC.compare_quality(
         qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE, 500))
-    assert bad and "REGRESSION" in text and "FAIL" in text
+    assert bad == 3 and "REGRESSION" in text and "EXIT 3" in text
 
 
 def test_pre_registered_moves_are_listed_and_not_predicted():
@@ -126,3 +126,47 @@ def test_pre_registered_moves_are_listed_and_not_predicted():
 def test_report_scale_block_does_not_claim_period_matched_scale():
     s = open(os.path.join(os.path.dirname(__file__), "..", "jobs", "measure_quality_tier1.py")).read()
     assert "D6" in s and "NOT yet implemented" in s
+
+
+def test_exit_code_contract():
+    allowed = {"accruals": {"UNKNOWN": -2, "AVAILABLE": 2}}
+    cleared = {"Dilution": {"UNKNOWN": 1}, "Post-filing": {"UNKNOWN": 2}, "Financing": {"UNKNOWN": 2}}
+    q = BC.compare_quality(qcur(allowed), (B0[0] - 1, B0[1] - 4), BASE, 500)
+    s = BC.compare_survival(scur(cleared), BASE, 500)
+    assert BC.exit_code(q) == 2 and BC.exit_code(s) == 2          # clean, NOT certified
+    assert BC.render("quality", q, BASE)[1] == 2
+    assert "CLEAN BUT NOT CERTIFIED" in BC.render("quality", q, BASE)[0]
+    assert BC.exit_code(BC.compare_quality(qcur(), B0, BASE, 500)) == 3    # NO_EFFECT blocks
+    only_same = [("a", "SAME", "")]
+    assert BC.exit_code(only_same) == 0
+
+
+FACTS_ = ["accruals", "cfo_conversion"]
+BASE_ST = {"JAKK": {"accruals": "AVAILABLE", "cfo_conversion": "UNKNOWN"},
+           "AMSC": {"accruals": "UNKNOWN", "cfo_conversion": "UNKNOWN"}}
+CUR_ST = {"JAKK": {"accruals": "AVAILABLE", "cfo_conversion": "AVAILABLE"},
+          "AMSC": {"accruals": "AVAILABLE", "cfo_conversion": "UNKNOWN"}}
+
+
+def test_explanation_naming_a_company_whose_baseline_cannot_explain_it_is_rejected():
+    claim = dict(ticker="JAKK", factor="accruals", **{"from": "UNKNOWN"}, to="AVAILABLE", reason="JAKK proxy fix")
+    rows, summ = BC.validate_explanations([claim], BASE_ST, CUR_ST, FACTS_)
+    assert rows[0][1] == "REJECTED" and "baseline accruals is AVAILABLE" in rows[0][2]
+
+
+def test_valid_explanation_is_accepted_and_unexplained_rows_are_listed():
+    good = dict(ticker="AMSC", factor="accruals", **{"from": "UNKNOWN"}, to="AVAILABLE", reason="R3 lineage guard")
+    rows, summ = BC.validate_explanations([good], BASE_ST, CUR_ST, FACTS_)
+    assert rows[0][1] == "ACCEPTED"
+    assert summ["moved"] == 2 and summ["explained"] == 1 and summ["unexplained"] == [("JAKK", "cfo_conversion")]
+
+
+def test_claim_about_a_missing_company_or_wrong_target_is_rejected():
+    c1 = dict(ticker="ZZZZ", factor="accruals", **{"from": "UNKNOWN"}, to="AVAILABLE", reason="x")
+    c2 = dict(ticker="AMSC", factor="accruals", **{"from": "UNKNOWN"}, to="PARTIAL", reason="x")
+    rows, _ = BC.validate_explanations([c1, c2], BASE_ST, CUR_ST, FACTS_)
+    assert [r[1] for r in rows] == ["REJECTED", "REJECTED"]
+
+
+def test_unvalidated_explanations_are_stated_not_implied():
+    assert "NOT VALIDATED" in BC.render_explanations([], {}, validated=False)

@@ -67,7 +67,7 @@ def compare_quality(current, basis, baseline, n):
         if cur[iu] > base[iu] or (cur[ia] + cur[ip]) < (base[ia] + base[ip]):
             out.append((f, "REGRESSION", f"wrong direction: UNKNOWN {base[iu]}->{cur[iu]}, "
                                          f"A+P {base[ia]+base[ip]}->{cur[ia]+cur[ip]}")); continue
-        out.append((f, "EXPECTED_MOVE", f"{base} -> {cur} (explain by rows; check the named ticker's baseline row)"))
+        out.append((f, "EXPECTED_MOVE", f"{base} -> {cur} (needs row-level explanation: see ROW-LEVEL EXPLANATIONS)"))
     bc, bk = q["basis_guard"]["companies_with_discontinuity"], q["basis_guard"]["discontinuous_economic_keys"]
     cc, ck = basis
     cons = {}
@@ -115,6 +115,16 @@ def compare_survival(current, baseline, n):
     return out
 
 
+def exit_code(rows):
+    """3 = blocked pending investigation; 2 = clean but NOT certified (moves or known defects
+    remain, certification is a manual sign-off); 0 = nothing moved and nothing pending."""
+    if any(r[1] in BAD for r in rows):
+        return 3
+    if any(r[1] not in ("SAME",) for r in rows):
+        return 2
+    return 0
+
+
 def render(title, rows, baseline=None):
     lines = [f"=== BASELINE COMPARISON: {title} ==="]
     for name, verdict, detail in rows:
@@ -124,12 +134,72 @@ def render(title, rows, baseline=None):
             continue
         t = ",".join(m["tickers"]) or "run-time"
         lines.append(f"  PRE-REGISTERED   {m['reason']} [{t}]")
-    bad = [r for r in rows if r[1] in BAD]
-    exp = sum(1 for r in rows if r[1] == "EXPECTED_MOVE")
+    code = exit_code(rows)
+    exp = sum(1 for r in rows if r[1] in ("EXPECTED_MOVE", "DEFICIT_CLEARED"))
     pre = sum(1 for r in rows if r[1] == "PRE_EXISTING")
-    if bad:
-        lines.append(f"  -> FAIL: {len(bad)} row(s) need investigation")
+    if code == 3:
+        lines.append(f"  -> EXIT 3 BLOCKED: {sum(1 for r in rows if r[1] in BAD)} row(s) need investigation")
+    elif code == 2:
+        lines.append(f"  -> EXIT 2 CLEAN BUT NOT CERTIFIED: {exp} moved row(s) need a row-level "
+                     f"explanation, {pre} known pre-existing defect(s) remain. 0 is not given until "
+                     f"nothing moved and nothing is pending; certification is a manual sign-off.")
     else:
-        lines.append(f"  -> NO UNEXPLAINED MOVES. Still open: {exp} expected move(s) need a row-level "
-                     f"explanation; {pre} known pre-existing defect(s) remain. This is not an acceptance.")
-    return "\n".join(lines), bool(bad)
+        lines.append("  -> EXIT 0: identical to baseline, nothing pending")
+    return "\n".join(lines), code
+
+
+# ---- row-level explanation validation (needs per-company states from both runs) ----
+def load_states(csv_path, factors):
+    """{ticker: {factor: state}} from a quality_tier1_by_company.csv."""
+    import csv
+    out = {}
+    with open(csv_path, newline="") as fh:
+        for r in csv.DictReader(fh):
+            out[r["ticker"]] = {f: r.get(f"{f}_state") for f in factors}
+    return out
+
+
+def states_from_results(results, factors):
+    return {t: {f: r[f]["state"] for f in factors} for t, r in results.items()}
+
+
+def validate_explanations(claims, base, cur, factors):
+    """Each claim {ticker, factor, from, to, reason} is ACCEPTED only if the named company's
+    baseline state equals `from` and its current state equals `to`. Moved company-factor rows
+    that no accepted claim covers are UNEXPLAINED. Returns (rows, summary)."""
+    out, covered = [], set()
+    for c in claims:
+        t, f = c.get("ticker"), c.get("factor")
+        b = base.get(t, {}).get(f)
+        n = cur.get(t, {}).get(f)
+        if b is None or n is None:
+            out.append((f"{t}/{f}", "REJECTED", "ticker or factor absent from the baseline or current run"))
+        elif b != c.get("from"):
+            out.append((f"{t}/{f}", "REJECTED",
+                        f"claims {c.get('from')} -> {c.get('to')} ({c.get('reason')}), but {t}'s baseline "
+                        f"{f} is {b}: it cannot explain this move"))
+        elif n != c.get("to"):
+            out.append((f"{t}/{f}", "REJECTED", f"claims -> {c.get('to')}, but the current state is {n}"))
+        else:
+            out.append((f"{t}/{f}", "ACCEPTED", f"{b} -> {n} ({c.get('reason')})"))
+            covered.add((t, f))
+    moved = {(t, f) for t in cur for f in factors
+             if t in base and base[t].get(f) != cur[t].get(f)}
+    unexplained = sorted(moved - covered)
+    return out, dict(moved=len(moved), explained=len(moved & covered), unexplained=unexplained)
+
+
+def render_explanations(rows, summary, validated=True):
+    if not validated:
+        return ("=== ROW-LEVEL EXPLANATIONS ===\n  NOT VALIDATED: no per-company baseline CSV supplied "
+                "(set BASELINE_BY_COMPANY), so moves cannot be tied to named companies.")
+    lines = ["=== ROW-LEVEL EXPLANATIONS ==="]
+    for name, verdict, detail in rows:
+        lines.append(f"  {verdict:<9} {name}: {detail}")
+    lines.append(f"  moved company-factor rows: {summary['moved']} · explained by accepted claims: "
+                 f"{summary['explained']} · unexplained: {len(summary['unexplained'])}")
+    for t, f in summary["unexplained"][:40]:
+        lines.append(f"    UNEXPLAINED {t}/{f}")
+    if any(r[1] == "REJECTED" for r in rows):
+        lines.append("  -> a REJECTED explanation is an INVESTIGATE finding (exit 3)")
+    return "\n".join(lines)

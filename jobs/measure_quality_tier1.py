@@ -293,14 +293,24 @@ def main():
                            r[f]["state"], r[f]["value"], r[f]["band"],
                            "|".join(r[f]["flags"]), "|".join(r[f]["reasons"]))])
 
-    cmp_failed = False
+    cmp_code = 0
     bpath = os.environ.get("COMPARE_BASELINE", "").strip()
     if bpath:
         from asymx import baseline_compare as BC
-        text, cmp_failed = BC.render("quality", BC.compare_quality(
-            counts, (len(flagged), sum(len(r) for r in flagged.values())), BC.load(bpath), n),
-            BC.load(bpath))
+        base = BC.load(bpath)
+        text, cmp_code = BC.render("quality", BC.compare_quality(
+            counts, (len(flagged), sum(len(r) for r in flagged.values())), base, n), base)
         print("\n" + text)
+        bcsv = os.environ.get("BASELINE_BY_COMPANY", "").strip()
+        if bcsv:
+            claims = json.load(open(os.environ["EXPLANATIONS"])) if os.environ.get("EXPLANATIONS") else []
+            rows_e, summ = BC.validate_explanations(
+                claims, BC.load_states(bcsv, FACTORS), BC.states_from_results(results, FACTORS), FACTORS)
+            print("\n" + BC.render_explanations(rows_e, summ))
+            if any(r[1] == "REJECTED" for r in rows_e):
+                cmp_code = 3
+        else:
+            print("\n" + BC.render_explanations([], {}, validated=False))
 
     problems = self_check(results, counts, rt, n)
     print("\n=== SELF-CHECK ===")
@@ -312,8 +322,8 @@ def main():
     print("  PASS: every factor row sums to the universe; every reason block sums to its state count; "
           "NOT_APPLICABLE kept out of UNKNOWN/PARTIAL blocks.")
     print("wrote quality_tier1_by_company.csv · read-only, nothing written to the database")
-    if cmp_failed:
-        raise SystemExit(3)
+    if cmp_code:
+        raise SystemExit(cmp_code)
 
 
 if __name__ == "__main__":
