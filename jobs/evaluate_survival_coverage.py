@@ -16,6 +16,7 @@ from datetime import date, datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
+from asymx.facts_source import open_source
 from asymx.engines import survival_rules as R
 
 ASOF = date.today().isoformat()
@@ -45,23 +46,26 @@ def _record_error(errors, ticker, factor, stage, exc):
 
 
 def main():
-    with store.conn(S.neon_dsn) as c:
-        active = c.execute(
-            "SELECT cik, ticker FROM companies WHERE active ORDER BY ticker"
-        ).fetchall()
-        db_b = c.execute(
-            "SELECT pg_database_size(current_database())::bigint AS b"
-        ).fetchone()["b"]
-        fr = c.execute(
-            "SELECT COUNT(*)::bigint AS n, pg_total_relation_size('facts_raw')::bigint AS b "
-            "FROM facts_raw"
-        ).fetchone()
+    src = open_source()
+    active = sorted(src.companies(), key=lambda r: r["ticker"])
+    db_b = fr = None
+    if src.kind == "database":
+        with store.conn(S.neon_dsn) as c:
+            db_b = c.execute(
+                "SELECT pg_database_size(current_database())::bigint AS b"
+            ).fetchone()["b"]
+            fr = c.execute(
+                "SELECT COUNT(*)::bigint AS n, pg_total_relation_size('facts_raw')::bigint AS b "
+                "FROM facts_raw"
+            ).fetchone()
 
     n = len(active)
     print("=== SURVIVAL FACTOR COVERAGE (survival-v1.0) ===")
     print(f"asof: {ASOF} | target: {n} companies")
-    print(f"database now: {_sizes(db_b)}")
-    print(f"facts_raw: {fr['n']} rows, {fr['b']} bytes incl. indexes")
+    print(src.describe())
+    if db_b is not None:
+        print(f"database now: {_sizes(db_b)}")
+        print(f"facts_raw: {fr['n']} rows, {fr['b']} bytes incl. indexes")
     print("reconciliation rule: TRIGGERED+CLEARED+UNKNOWN+SKIPPED+ERROR = target\n")
 
     stats = {name: Counter() for name, _ in FACTORS}
@@ -73,21 +77,7 @@ def main():
     for i, co in enumerate(active, 1):
         ticker = co["ticker"]
         try:
-            with store.conn(S.neon_dsn) as c:
-                rows = c.execute(
-                    """
-                    SELECT tag, unit, value, period_start, period_end,
-                           accession, filed_at, dimension_key
-                    FROM facts_raw
-                    WHERE cik = %s
-                      AND filed_at <= %s
-                      AND COALESCE(dimension_key, '') = ''
-                      AND COALESCE(quarantined, FALSE) = FALSE
-                    ORDER BY tag, COALESCE(period_start, DATE '0001-01-01'),
-                             period_end, filed_at, accession, value
-                    """,
-                    (co["cik"], ASOF),
-                ).fetchall()
+            rows = src.rows(co["cik"], asof=ASOF)
             fset = R.FactSet([dict(r) for r in rows], ASOF)
         except Exception as exc:
             for name, _ in FACTORS:

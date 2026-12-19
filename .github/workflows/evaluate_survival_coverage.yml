@@ -1,8 +1,14 @@
 name: evaluate_survival_coverage
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot_run_id:
+        description: "Run id of an export_snapshot run. If set, no database is used."
+        required: false
+        default: ""
 jobs:
   run:
-    if: ${{ vars.NEON_PAUSED != 'true' }}
+    if: ${{ vars.NEON_PAUSED != 'true' || inputs.snapshot_run_id != '' }}
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
@@ -13,9 +19,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
+      - name: Fetch snapshot
+        if: ${{ inputs.snapshot_run_id != '' }}
+        run: |
+          gh run download "${{ inputs.snapshot_run_id }}" -n facts_snapshot -D snapshot
+          echo "FACTS_SNAPSHOT=$PWD/snapshot" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: python -u jobs/evaluate_survival_coverage.py | tee factor_coverage_report.txt
         env:
-          NEON_DSN: ${{ secrets.NEON_DSN }}
+          NEON_DSN: ${{ inputs.snapshot_run_id == '' && secrets.NEON_DSN || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: factor_coverage

@@ -1,0 +1,25 @@
+name: export_snapshot
+# Manual only. One budgeted read of Neon; every read-only job then uses the artifact.
+# Do NOT run until the Neon monthly allowance has reset and the client has agreed the budget.
+on: [workflow_dispatch]
+jobs:
+  run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      EGRESS_BUDGET_MB: ${{ vars.SNAPSHOT_BUDGET_MB || '400' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/export_snapshot.py
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facts_snapshot
+          path: snapshot
+          retention-days: 30

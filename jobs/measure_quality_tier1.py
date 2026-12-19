@@ -13,7 +13,9 @@ from collections import Counter, defaultdict
 from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
-from asymx import store, storage_guard
+from asymx import store
+from asymx import storage_guard
+from asymx.facts_source import open_source
 from asymx.engines import quality_rules as Q
 from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
@@ -125,16 +127,14 @@ def self_check(results, counts, rt, n):
 
 
 def main():
-    with store.conn(S.neon_dsn) as c:
-        c.execute("SET TRANSACTION READ ONLY")
-        cos = c.execute("SELECT cik, ticker, sic FROM companies WHERE active ORDER BY ticker").fetchall()
-        raw = defaultdict(list)
-        for r in c.execute("""SELECT cik, tag, unit, value, period_start, period_end, accession,
-                                     filed_at, dimension_key, form
-                              FROM facts_raw WHERE tag = ANY(%s) AND filed_at <= %s""",
-                           (TAGS, ASOF)):
-            raw[r["cik"]].append(dict(r))
-        db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
+    src = open_source()
+    print(src.describe())
+    cos = sorted(src.companies(), key=lambda r: r["ticker"])
+    raw = src.all_rows(asof=ASOF, tags=TAGS)
+    db = None
+    if src.kind == "database":
+        with store.conn(S.neon_dsn) as c:
+            db = c.execute("SELECT pg_database_size(current_database()) b").fetchone()["b"]
 
     results, diag = {}, []
     for co in cos:
@@ -149,7 +149,8 @@ def main():
 
     n = len(cos)
     print(f"=== QUALITY TIER 1 COVERAGE · REAL ENGINE · as-of {ASOF} · {n} companies ===")
-    print(f"formula {Q.FORMULA_VERSION} · database now: {storage_guard.describe(db)}")
+    print(f"formula {Q.FORMULA_VERSION} · database now: "
+          + (storage_guard.describe(db) if db is not None else "not read (snapshot run)"))
     counts, reasons, flags, bands, examples = summarise(results)
     rt = reason_table(results)
 
