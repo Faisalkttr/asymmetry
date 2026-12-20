@@ -147,7 +147,7 @@ def main():
         f = FactSet(list(selected.values()), ASOF)
         reg = B.scan(rows, ASOF, scales={co["cik"]: Q.scales_for(f)}, verifications=B.VERIFICATIONS)
         regs[co["ticker"]] = reg
-        results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"], basis=reg)
+        results[co["ticker"]] = Q.evaluate_tier1(f, co["ticker"], basis=reg, cik=co["cik"])
         d = Q.ttm_diagnosis(f, Q.NI)
         if d:
             diag.append((co["ticker"], d))

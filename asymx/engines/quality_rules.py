@@ -590,7 +590,63 @@ def sbc_burden(fs, ticker=None, basis=None):
     return out
 
 
-def evaluate_tier1(fs, ticker=None, basis=None):
+# ---- D5: two revenue definitions (client letter 19 Dec, quality-v1.2) ---------------------
+REVENUE_REPORTED = "REPORTED_GAAP_REVENUE"        # PRIMARY: every ratio denominator uses this
+REVENUE_COMMERCIAL = "COMMERCIAL_REVENUE"          # SUPPLEMENTARY: reported less non-commercial income
+REASON_NOT_SEPARABLE = "COMMERCIAL_REVENUE_NOT_SEPARABLE"
+
+# Verified, per-company separation of non-commercial revenue (grants, collaboration funding...).
+# cik -> dict(component_tags=[us-gaap/extension tags], evidence="...", verified="YYYY-MM-DD").
+# EMPTY ON PURPOSE: a component is never inferred from a tag name or a revenue jump. Until a
+# separation is verified against a filing, commercial revenue is UNKNOWN. Note the stored fact
+# set carries only the quality tags, so component tags must also be added to the backfill scope.
+COMMERCIAL_SEPARATIONS: dict = {}
+
+
+def revenue_definitions(fs, cik=None, separations=None):
+    """{'reported': QState, 'commercial': QState}. Reported GAAP revenue is the primary
+    definition. Commercial revenue is reported revenue less verified non-commercial components;
+    where they cannot be separated it is UNKNOWN, never a guess and never equal to reported."""
+    seps = COMMERCIAL_SEPARATIONS if separations is None else separations
+    rev, annual_only = _revenue_ttm(fs)
+    if rev is None:
+        u = lambda: QState("UNKNOWN", reasons=["revenue absent or not current"])
+        return {"reported": u(), "commercial": u()}
+    flags = ["ANNUAL_ONLY"] if annual_only else []
+    rep = QState("PARTIAL" if annual_only else "AVAILABLE", _num(rev.value),
+                 raw_value=_num(rev.value), calculation_valid=True, flags=list(flags),
+                 reasons=["current figure is annual-only"] if annual_only else [],
+                 evidence=dict(definition=REVENUE_REPORTED, source=_src(rev), tag=rev.tag))
+    sep = seps.get(str(cik)) if cik is not None else None
+    if not sep:
+        return {"reported": rep, "commercial": QState(
+            "UNKNOWN", flags=[REASON_NOT_SEPARABLE], reasons=[REASON_NOT_SEPARABLE],
+            evidence=dict(definition=REVENUE_COMMERCIAL, reported=_num(rev.value),
+                          note="no verified separation of non-commercial revenue on record"))}
+    parts, missing = [], []
+    for t in sep["component_tags"]:
+        o, _, a = _current_ttm(fs, t)
+        (parts if o is not None else missing).append((t, o))
+    if missing:
+        return {"reported": rep, "commercial": QState(
+            "UNKNOWN", flags=[REASON_NOT_SEPARABLE],
+            reasons=[REASON_NOT_SEPARABLE, "component absent: " + ",".join(t for t, _ in missing)],
+            evidence=dict(definition=REVENUE_COMMERCIAL, reported=_num(rev.value)))}
+    comp = sum((o.value for _, o in parts), Decimal(0))
+    val = rev.value - comp
+    ev = dict(definition=REVENUE_COMMERCIAL, reported=_num(rev.value), non_commercial=_num(comp),
+              components=[dict(tag=t, value=_num(o.value), source=_src(o)) for t, o in parts],
+              separation_evidence=sep.get("evidence"), separation_verified=sep.get("verified"))
+    if val < 0 or comp < 0:
+        return {"reported": rep, "commercial": QState(
+            "UNKNOWN", reasons=["components exceed reported revenue or are negative"], evidence=ev)}
+    st = "PARTIAL" if (annual_only or any(a for _, _, a in
+                                          [(t, o, _current_ttm(fs, t)[2]) for t, o in parts])) else "AVAILABLE"
+    return {"reported": rep, "commercial": QState(
+        st, _num(val), raw_value=_num(val), calculation_valid=True, evidence=ev)}
+
+
+def evaluate_tier1(fs, ticker=None, basis=None, cik=None):
     """All Tier 1 factors for one company as plain dicts (JSON-serialisable)."""
     if ticker in SPECIALIST_REIT_PENDING:
         na = lambda: QState("NOT_APPLICABLE", flags=["SPECIALIST_REIT_PENDING"],
@@ -623,6 +679,10 @@ def evaluate_tier1(fs, ticker=None, basis=None):
            "operating_margin_current": om["current"].to_dict(),
            "operating_margin_trend": om["trend"].to_dict(),
            "sbc_revenue": sb["revenue"].to_dict(), "sbc_cfo": sb["cfo"].to_dict()}
+    rd = revenue_definitions(fs, cik)
+    out["revenue_denominator"] = REVENUE_REPORTED       # every ratio above uses reported GAAP revenue
+    out["revenue_reported"] = rd["reported"].to_dict()
+    out["revenue_commercial"] = rd["commercial"].to_dict()
     states = [out[k]["state"] for k in TIER1_KEYS]
     applicable = [s for s in states if s != "NOT_APPLICABLE"]
     score = sum(1.0 if s == "AVAILABLE" else 0.5 if s == "PARTIAL" else 0.0
