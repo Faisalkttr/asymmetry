@@ -28,7 +28,7 @@ STATES = Q.STATES
 
 PROVISIONAL_PARAMETERS = [
     ("Basis discontinuity ratio", "1.5x (absolute values)",
-     "APPROVED 17 Dec quality-v1.1 · PROVISIONAL_UNVALIDATED"),
+     "APPROVED 19 Dec quality-v1.2 (D1-D11) · PROVISIONAL_UNVALIDATED"),
     ("Basis materiality (relative)", "M = max($100,000, 0.5% x Scale)",
      "APPROVED AS PROVISIONAL 18 Dec Decision A · PROVISIONAL_UNVALIDATED"),
     ("Basis zero tolerance (ZERO_TOLERANCE_USD)", "$1,000",
@@ -164,7 +164,7 @@ def main():
         row = counts[f]
         print(f"{f:<26}" + "".join(f"{row[s]:>11}" for s in STATES) + f"{sum(row.values()):>6}")
 
-    print("\n=== BASIS-CONSISTENCY GUARD (quality-v1.1) ===")
+    print("\n=== BASIS-CONSISTENCY GUARD (quality-v1.2) ===")
     flagged = {t: reg for t, reg in regs.items() if len(reg)}
     print(f"  companies with a same-period discontinuity: {len(flagged)}")
     print(f"  total discontinuous economic keys: {sum(len(reg) for reg in flagged.values())}")

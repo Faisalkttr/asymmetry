@@ -135,7 +135,7 @@ def main():
     print_header(SRC)
     cos = {r["ticker"]: r for r in SRC.companies() if r["ticker"] in TICKERS}
     print(f"=== QUALITY TIER 1 HAND-CHECK · as-of {ASOF} · locked: {', '.join(TICKERS)} ===")
-    print(f"policy {Q.FORMULA_VERSION} · basis guard quality-v1.1 active")
+    print(f"policy {Q.FORMULA_VERSION} · basis guard quality-v1.2 active")
     bad = 0
     for t in TICKERS:
         co = cos.get(t)

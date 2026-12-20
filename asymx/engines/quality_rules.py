@@ -1,4 +1,4 @@
-"""Quality Engine — policy quality-v1.1 (frozen 2026-12-17), Tier 1 factors.
+"""Quality Engine — policy quality-v1.2 (supersedes v1.1 frozen 2026-12-17; client letters D1-D11, 19 Dec), Tier 1 factors.
 
 Four states, never a score: AVAILABLE / PARTIAL / UNKNOWN / NOT_APPLICABLE.
 A missing input is never zero. PARTIAL is never upgraded. Point-in-time throughout.
@@ -18,7 +18,7 @@ from decimal import Decimal
 from asymx.engines.survival_rules import FactSet, _d, _num, ANNUAL
 from asymx.engines import basis as B
 
-FORMULA_VERSION = "quality-v1.1"
+FORMULA_VERSION = "quality-v1.2"
 POLICY_FROZEN_AT = "2026-12-17"
 THRESHOLD_STATUS = "PROVISIONAL_UNVALIDATED"
 STATES = ("AVAILABLE", "PARTIAL", "UNKNOWN", "NOT_APPLICABLE")

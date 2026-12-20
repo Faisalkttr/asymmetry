@@ -1,4 +1,4 @@
-"""TTM basis-consistency guard — policy quality-v1.1.
+"""TTM basis-consistency guard — policy quality-v1.2 (v1.1 + D1-D11).
 
 Continuity segments (19 Dec): a verified reporting-entity change defines a
 boundary. An evaluation as of a date BEFORE the boundary uses the predecessor
@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-POLICY_VERSION = "quality-v1.1"
+POLICY_VERSION = "quality-v1.2"
 RATIO_THRESHOLD = Decimal("1.5")
 BASE_MATERIALITY_USD = Decimal("100000")
 RELATIVE_MATERIALITY_PCT = Decimal("0.005")
