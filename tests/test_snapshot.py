@@ -432,3 +432,24 @@ def test_future_quarantines_record_reason_rule_version_and_time_without_touching
     for col in QR.RECORDED_COLUMNS:
         assert f"ADD COLUMN IF NOT EXISTS {col}" in schema
     assert not any(c in SN.FACT_COLUMNS for c in QR.RECORDED_COLUMNS)
+
+
+def test_dashboard_exports_tab_never_fetches_a_table_just_to_draw_a_button():
+    """Rendering the Exports tab used to pull every table in full (facts_raw included) from Neon."""
+    src = open(os.path.join(os.path.dirname(__file__), "..", "app", "streamlit_app.py")).read()
+    tab = src[src.index('elif nav == "Exports":'):]
+    calls = [i for i in range(len(tab)) if tab.startswith("export_table(", i)]
+    assert calls, "export_table must still be used on demand"
+    for i in calls:
+        window = tab[max(0, i - 400):i]
+        assert 'st.session_state.get(f"prepared_' in window, "export_table called outside a Prepare gate"
+    assert '"facts": "Too large' in tab                      # the 1M-row table is not offered at all
+    assert "Prepare CSV" in tab
+
+
+def test_dashboard_fails_fast_and_caches_slow_moving_figures():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "app", "streamlit_app.py")).read()
+    assert "for attempt in range(2):" in src and "connect_timeout=8" in src
+    assert "def _run(sql, params=None, attempts=2, timeout=10)" in src
+    for fn in ("def boot()", "def universe_rows()", "def query("):
+        assert "ttl=900" in src[src.index(fn) - 120:src.index(fn)], fn

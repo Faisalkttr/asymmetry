@@ -205,16 +205,16 @@ def dsn():
         return ""
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner="Loading dashboard figures…")
 def boot():
     import time
     import psycopg
     if not dsn():
         return dict(SNAPSHOT), list(SNAP_FORMS), [], False
     last = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            with psycopg.connect(dsn(), connect_timeout=12) as c:
+            with psycopg.connect(dsn(), connect_timeout=8) as c:
                 payload = c.execute(CORE_SQL).fetchone()[0]
                 try:
                     quals = c.execute(QUALS_SQL).fetchone()[0]
@@ -238,7 +238,7 @@ def boot():
     return dict(SNAPSHOT), list(SNAP_FORMS), [], False
 
 
-def _run(sql, params=None, attempts=3, timeout=25):
+def _run(sql, params=None, attempts=2, timeout=10):
     import time
     import psycopg
     last = None
@@ -252,7 +252,7 @@ def _run(sql, params=None, attempts=3, timeout=25):
     raise last
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def query(sql, params=None):
     return _run(sql, params)
 
@@ -263,7 +263,7 @@ def execute(sql, params=None):
         c.execute(sql, params); c.commit()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner="Loading the universe…")
 def universe_rows():
     global LAST_ERROR
     tags = list(REV_TAGS)
@@ -317,7 +317,7 @@ def journal_rows():
         return pd.DataFrame(columns=["id", "created", "title", "ticker", "stance", "body"])
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def pipeline_status():
     try:
         return query("SELECT * FROM pipeline_status WHERE id=1")
@@ -325,7 +325,7 @@ def pipeline_status():
         return pd.DataFrame()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def probe_log():
     try:
         return query("""SELECT run_on, attempted_date, http_status, status_category,
@@ -969,26 +969,37 @@ elif nav == "Calibration":
 elif nav == "Exports":
     st.markdown('<div class="panel"><h3>Full table exports</h3>'
                 '<p style="color:var(--muted);font-size:13px;margin:0 0 6px">'
-                'Every table, complete, as CSV. Large exports are cached for 5 minutes — '
-                'the first click may take a few seconds.</p></div>', unsafe_allow_html=True)
+                'Press Prepare CSV to fetch a table. Nothing is fetched until you do; '
+                'prepared tables are cached for 5 minutes.</p></div>', unsafe_allow_html=True)
     st.write("")
+    # Each table is fetched ONLY when its Prepare button is pressed. Rendering this tab used to pull
+    # every table in full from Neon (the 1M+ row facts table included) on every visit.
+    TOO_BIG = {"facts": "Too large for the dashboard (over 1 GB: it would exhaust the app's memory "
+                        "and the Neon network allowance). Use the export_snapshot workflow instead."}
     for name, label, note in [
-        ("companies", "Companies / candidates", "6k rows"),
-        ("filings", "Filings", "1.5k rows"),
+        ("companies", "Companies / candidates", "about 6k rows"),
+        ("filings", "Filings", "about 1.5k rows"),
         ("qualification_log", "Qualification log", "full decision records incl. filters JSON"),
         ("quarterly_revenue", "Quarterly revenue (normalized)", "derived quarters"),
-        ("prices", "Prices", "EOD history"),
+        ("prices", "Prices", "EOD history: can be large"),
         ("macro", "Macro vintages", "ALFRED as-of series"),
-        ("facts", "Financial facts (facts_raw)", "731k+ rows — large file, allow time"),
+        ("facts", "Financial facts (facts_raw)", "over 1M rows"),
     ]:
         c1, c2 = st.columns([2.2, 1.4])
         with c1:
             st.markdown(f'<div class="jcard"><h4>{_esc(label)}</h4>'
-                        f'<div class="meta">{_esc(note)}</div></div>', unsafe_allow_html=True)
+                        f'<div class="meta">{_esc(TOO_BIG.get(name, note))}</div></div>',
+                        unsafe_allow_html=True)
         with c2:
-            df = export_table(name)
-            dl(df, f"{name}_{dt.date.today()}.csv",
-               f"⬇ {len(df):,} rows" if len(df) else "⬇ unavailable", f"dl_full_{name}")
+            if name in TOO_BIG:
+                st.caption("Not available here")
+                continue
+            if st.button("Prepare CSV", key=f"prep_{name}"):
+                st.session_state[f"prepared_{name}"] = True
+            if st.session_state.get(f"prepared_{name}"):
+                df = export_table(name)
+                dl(df, f"{name}_{dt.date.today()}.csv",
+                   f"⬇ {len(df):,} rows" if len(df) else "⬇ unavailable", f"dl_full_{name}")
 
 st.write("")
 st.markdown('<p style="color:var(--muted);font-size:12px;text-align:center;padding:14px 0">'
