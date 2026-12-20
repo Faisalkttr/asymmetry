@@ -9,10 +9,15 @@ ceiling. EDGAR is public and free; we declare a contact UA and stay under
 
 Immutability: a record file is write-once. Re-extracting the same accession
 with identical content is UNCHANGED; different content for the same accession
-raises (we never silently rewrite history). Detection re-hashes the record AS
-IT NOW SITS ON DISK — trusting the sha256 field stored inside the file would
-let a tampered file pass, because tampering does not update that field.
-The manifest is derived and stable.
+raises TextSnapshotIntegrityError. Detection re-hashes the record AS IT NOW
+SITS ON DISK — trusting the sha256 field stored inside the file would let a
+tampered file pass, because tampering does not rewrite that field.
+
+A violation is FATAL, not a per-company error: it propagates out of main()
+before the manifest is regenerated. Swallowing it would let the job rewrite
+manifest.json without the tampered company, i.e. accept the tampering by
+omission. Transient failures (network, malformed JSON, missing keys) remain
+counted per company in summary["errors"] and never silent.
 
 Sections are extracted by SEC item markers. A missing section is recorded as
 None with a reason; it is never replaced by an empty string pretending to be
@@ -56,6 +61,12 @@ _MARKERS = {
     "10-Q": {"mda": (r"Item\s+2\.?\s+Management'?s\s+Discussion", r"Item\s+3\.?"),
              "risk": (r"Item\s+1A\.?\s+Risk\s+Factors", r"Item\s+2\.?")},
 }
+
+
+class TextSnapshotIntegrityError(RuntimeError):
+    """A Layer A text record on disk contradicts a fresh extraction, or its own
+    stored checksum. Always fatal: the manifest must never be regenerated
+    around a tampered or corrupted record."""
 
 
 class _Text(HTMLParser):
@@ -177,7 +188,7 @@ def main(tickers=None, fetch=None, env=None, out_dir="layer_a_text", max_request
                     # recomputed hash would pass a tampered file, because tampering
                     # does not rewrite the stored hash field.
                     if _record_sha(old) != rec["sha256"]:
-                        raise RuntimeError(
+                        raise TextSnapshotIntegrityError(
                             f"layer_a_text immutability violation: {path} content changed")
                     summary["unchanged"].append((ticker, form, acc))
                 else:
@@ -185,6 +196,8 @@ def main(tickers=None, fetch=None, env=None, out_dir="layer_a_text", max_request
                         json.dump(rec, fh, sort_keys=True, indent=1)
                     summary["written"].append((ticker, form, acc))
                 records.append(rec)
+        except TextSnapshotIntegrityError:
+            raise                       # fatal: halt before any manifest rewrite
         except StopIteration:
             break
         except Exception as exc:                      # counted, never silent
