@@ -11,10 +11,12 @@ on:
       snapshot_cutoff:
         description: "Source cutoff date YYYY-MM-DD, frozen before the first chunk (use the scoped count's cutoff)"
         required: true
+      export_authorization_ref:
+        description: "Reference to the client's SEPARATE written approval of this exact budget (letter id or date). The D3 formula is a proposal, not an authorisation"
+        required: true
       scoped_count_json:
-        description: "Contents of scoped_count.json from the scoped_count run (the export reconciles to it)"
-        required: false
-        default: ""
+        description: "Contents of scoped_count.json from the scoped_count run (required: sizing must have been reviewed; the export reconciles to it)"
+        required: true
       export_phases:
         description: "Comma list in priority order: core,dimensioned,quarantined"
         required: false
@@ -37,6 +39,7 @@ jobs:
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
       EGRESS_BUDGET_MB: ${{ inputs.export_budget_mb }}
+      EXPORT_AUTHORIZATION_REF: ${{ inputs.export_authorization_ref }}
       NEON_TRANSFER_BEFORE_BYTES: ${{ inputs.neon_transfer_before_bytes }}
       SNAPSHOT_CUTOFF: ${{ inputs.snapshot_cutoff }}
       SCOPED_COUNT_JSON: ${{ inputs.scoped_count_json }}

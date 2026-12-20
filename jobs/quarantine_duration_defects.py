@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 
-from asymx.quarantine_rules import DEFECT_TAGS
+from asymx.quarantine_rules import DEFECT_TAGS, DDL, RULE_DEFECT_NULL_START, RULE_VERSION
 
 ORIGINAL_TOTAL = 63     # flagged 14 Dec
 ARCHIVED_PRE_2017 = 12  # removed by the 16 Dec archive, verified in its manifest
@@ -25,11 +25,15 @@ HOT_EXPECTED = ORIGINAL_TOTAL - ARCHIVED_PRE_2017  # 51
 
 def main():
     with store.conn(S.neon_dsn) as c:
+        for stmt in DDL:       # client 20 Dec: future quarantines keep reason, rule version, time
+            c.execute(stmt)
         flagged = c.execute("""
-            UPDATE facts_raw SET quarantined = TRUE
+            UPDATE facts_raw SET quarantined = TRUE, quarantine_reason = %s,
+                   quarantine_rule_version = %s, quarantined_at = now()
             WHERE tag = ANY(%s) AND period_start IS NULL
               AND COALESCE(quarantined, FALSE) = FALSE
-            RETURNING cik, tag, period_end""", (DEFECT_TAGS,)).fetchall()
+            RETURNING cik, tag, period_end""", (RULE_DEFECT_NULL_START, RULE_VERSION,
+                                                DEFECT_TAGS)).fetchall()
         c.commit()
 
     print("=== QUARANTINE APPLIED ===")

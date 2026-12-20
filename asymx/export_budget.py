@@ -80,3 +80,46 @@ def render(r, cutoff, resumable):
              f"DECISION INPUT: {r['decision']}",
              "This report is a sizing formula, NOT an authorisation. Restore NEON_PAUSED=true now."]
     return "\n".join(lines)
+
+
+# ---- export authorisation gate (client 20 Dec: the D3 formula is a proposed ceiling, NOT an
+# authorisation; the actual budget is approved separately after the scoped COUNT is reviewed) ----
+class ExportNotAuthorized(RuntimeError):
+    pass
+
+
+_PHASE_ROWS = {"core": "undimensioned_rows", "dimensioned": "dimensioned_rows",
+               "quarantined": "quarantined_rows"}
+
+
+def proposed_ceiling(scoped, phases):
+    """Formula ceiling (rows x 1,000 bytes x 1.20) for the requested phases. A proposal only."""
+    rows = sum(int(scoped[_PHASE_ROWS[p]]) for p in phases)
+    return int(rows * BYTES_PER_ROW * CONTINGENCY)
+
+
+def check_export_authorized(env, phases, scoped):
+    """Raises ExportNotAuthorized unless ALL hold: a written-approval reference is recorded, the
+    scoped COUNT result was supplied (so sizing was reviewed), and the approved budget is a
+    positive number not above the formula's ceiling for the requested phases. Runs before any
+    database connection. Returns a summary line for the log."""
+    from asymx import egress_guard
+    ref = (env.get("EXPORT_AUTHORIZATION_REF") or "").strip()
+    if not ref:
+        raise ExportNotAuthorized("no EXPORT_AUTHORIZATION_REF: the export needs a reference to the "
+                                  "client's separate written approval of the transfer budget")
+    if not scoped:
+        raise ExportNotAuthorized("no scoped COUNT result supplied: the sizing must be reviewed "
+                                  "before any export is approved")
+    approved = egress_guard.budget_bytes(env)
+    if approved is None:
+        raise ExportNotAuthorized("EGRESS_BUDGET_MB is missing or not a positive number")
+    try:
+        ceiling = proposed_ceiling(scoped, phases)
+    except (KeyError, ValueError, TypeError) as e:
+        raise ExportNotAuthorized(f"scoped COUNT result is incomplete for phases {list(phases)}: {e}")
+    if approved > ceiling:
+        raise ExportNotAuthorized(f"approved budget {approved/1e6:,.1f} MB exceeds the formula "
+                                  f"ceiling {ceiling/1e6:,.1f} MB for {list(phases)}")
+    return (f"export authorised by reference {ref!r}: budget {approved/1e6:,.1f} MB "
+            f"(formula ceiling {ceiling/1e6:,.1f} MB)")

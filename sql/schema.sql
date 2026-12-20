@@ -121,6 +121,11 @@ day DATE, provider TEXT, calls INT DEFAULT 0, tokens BIGINT DEFAULT 0,
 PRIMARY KEY (day, provider));
 -- Added by hand in production (used by jobs/quarantine_duration_defects.py); recorded here so fresh DBs match.
 ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantined BOOLEAN DEFAULT FALSE;
+-- Client 20 Dec: future quarantines record why, under which rule version, and when. Historical rows
+-- stay NULL (their reason is unrecorded; the snapshot reader labels any inference as such).
+ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantine_reason TEXT;
+ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantine_rule_version TEXT;
+ALTER TABLE facts_raw ADD COLUMN IF NOT EXISTS quarantined_at TIMESTAMPTZ;
 
 -- survival_risk_results removed 17 Dec 2026: present in this file but absent in production,
 -- and the survival scorer is not authorised. Re-add only when the client approves scoring.

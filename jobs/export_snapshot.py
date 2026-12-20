@@ -9,7 +9,7 @@ Quarantined and dimensioned rows are exported for forensics; they never enter no
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
-from asymx import store, snapshot, egress_guard
+from asymx import store, snapshot, egress_guard, export_budget
 
 
 def main():
@@ -21,6 +21,10 @@ def main():
     chunk_rows = int(os.environ.get("CHUNK_ROWS") or snapshot.DEFAULT_CHUNK_ROWS)
     sc = os.environ.get("SCOPED_COUNT_JSON", "").strip()
     scoped = json.loads(sc) if sc else None
+    try:                                        # BEFORE any database connection
+        print(export_budget.check_export_authorized(os.environ, phases, scoped))
+    except export_budget.ExportNotAuthorized as e:
+        raise SystemExit(f"EXPORT NOT AUTHORISED: {e}")
     extra = dict(neon_console_before_bytes=os.environ.get("NEON_TRANSFER_BEFORE_BYTES") or None,
                  export_run_id=os.environ.get("GITHUB_RUN_ID") or None,
                  code_commit=os.environ.get("GITHUB_SHA") or None)

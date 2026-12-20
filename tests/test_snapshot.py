@@ -372,6 +372,8 @@ def test_export_job_stops_at_budget_keeps_chunks_and_resumes(tmp_path, monkeypat
     monkeypatch.setenv("CHUNK_ROWS", "3")
     monkeypatch.setenv("SCOPED_COUNT_JSON", json.dumps(
         dict(undimensioned_rows=7, dimensioned_rows=2, quarantined_rows=1)))
+    monkeypatch.setenv("EXPORT_AUTHORIZATION_REF", "client letter test")
+    monkeypatch.setenv("EGRESS_BUDGET_MB", "0.012")          # = the 10-row formula ceiling
     mod = importlib.import_module("jobs.export_snapshot")
 
     def run(budget):
@@ -417,3 +419,16 @@ def test_quarantine_reason_is_derived_labelled_and_never_invented(tmp_path):
     assert rows["Revenues"]["quarantine_reason_basis"] == "DERIVED_FROM_RULE"
     assert rows["Assets"]["quarantine_reason"] == "REASON_NOT_RECORDED"
     assert rows["Assets"]["quarantine_reason_basis"] == "NOT_RECORDED"
+
+
+def test_future_quarantines_record_reason_rule_version_and_time_without_touching_the_export():
+    """Client 20 Dec. The export's column list is unchanged on purpose: the new columns do not
+    exist in production until the quarantine job runs, and an export selecting them would fail."""
+    from asymx import quarantine_rules as QR
+    job = open(os.path.join(os.path.dirname(__file__), "..", "jobs", "quarantine_duration_defects.py")).read()
+    assert "quarantine_reason = %s" in job and "quarantine_rule_version = %s" in job and "quarantined_at = now()" in job
+    assert QR.RULE_VERSION and QR.RULE_DEFECT_NULL_START
+    schema = open(os.path.join(os.path.dirname(__file__), "..", "sql", "schema.sql")).read()
+    for col in QR.RECORDED_COLUMNS:
+        assert f"ADD COLUMN IF NOT EXISTS {col}" in schema
+    assert not any(c in SN.FACT_COLUMNS for c in QR.RECORDED_COLUMNS)

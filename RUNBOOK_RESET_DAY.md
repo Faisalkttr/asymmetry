@@ -51,3 +51,11 @@ the repository variable `NEON_LOGICAL_SIZE_BYTES` (decimal bytes) before any job
 database runs, and refreshes it after each export or ingest. Without it the guard uses PostgreSQL's
 figure alone and prints `POSTGRESQL_ONLY`, so it never implies both were checked. A malformed value
 stops the job. Last measured: Neon 846.3 MB, PostgreSQL 822.2 MB, headroom 3.7 MB to 850 MB.
+
+## Export authorisation gate (client, 20 Dec: binding)
+The D3 budget formula is a proposed ceiling, not an authorisation. `export_snapshot` refuses to
+open a database connection unless it is given (1) `export_authorization_ref`, a reference to the
+client's separate written approval, (2) the reviewed `scoped_count_json`, and (3) an
+`export_budget_mb` that is positive and not above the formula ceiling for the requested phases.
+After an interrupted export, resuming needs a fresh approval in the same way.
+Commercial revenue stays inactive: it never feeds quality scoring or evidence coverage.

@@ -86,3 +86,23 @@ def test_grant_dependence_is_dormant_without_components_and_never_flagged_withou
         Q.COMMERCIAL_SEPARATIONS.pop(CIK)
     assert g2["status"] == "MEASURED" and abs(g2["non_commercial_share"] - 0.25) < 1e-9
     assert g2["flagged"] is None and g2["threshold"] is None
+
+
+def test_commercial_revenue_never_contributes_to_scoring_or_evidence_coverage():
+    """Client 20 Dec: inactive until verified component data exists, and even then it must not
+    feed quality scoring or evidence coverage."""
+    base = [r for r in clean() if r["tag"] == REV]
+    comp = [dict(r, tag=GRANT, value=str(float(r["value"]) * 0.25)) for r in base]
+    without = Q.evaluate_tier1(fs_with(), "T", cik=CIK)
+    Q.COMMERCIAL_SEPARATIONS[CIK] = dict(component_tags=[GRANT], evidence="e", verified="2026-12-19")
+    try:
+        with_comm = Q.evaluate_tier1(fs_with(comp), "T", cik=CIK)
+    finally:
+        Q.COMMERCIAL_SEPARATIONS.pop(CIK)
+    assert with_comm["revenue_commercial"]["state"] in ("AVAILABLE", "PARTIAL")    # it IS computed
+    assert with_comm["evidence_coverage"] == without["evidence_coverage"]          # but not counted
+    for k in Q.TIER1_KEYS:
+        assert with_comm[k]["state"] == without[k]["state"] and with_comm[k]["value"] == without[k]["value"]
+    import importlib
+    job = importlib.import_module("jobs.measure_quality_tier1")
+    assert "revenue_commercial" not in job.FACTORS and "revenue_commercial" not in Q.TIER1_KEYS
