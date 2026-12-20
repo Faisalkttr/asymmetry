@@ -9,7 +9,10 @@ ceiling. EDGAR is public and free; we declare a contact UA and stay under
 
 Immutability: a record file is write-once. Re-extracting the same accession
 with identical content is UNCHANGED; different content for the same accession
-raises (we never silently rewrite history). The manifest is derived and stable.
+raises (we never silently rewrite history). Detection re-hashes the record AS
+IT NOW SITS ON DISK — trusting the sha256 field stored inside the file would
+let a tampered file pass, because tampering does not update that field.
+The manifest is derived and stable.
 
 Sections are extracted by SEC item markers. A missing section is recorded as
 None with a reason; it is never replaced by an empty string pretending to be
@@ -48,8 +51,7 @@ _ARCHIVES = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
 _SLEEP = 0.15
 
 _MARKERS = {
-    "10-K": {"mda": (r"Item\s+7\.?\s+Management'?s\s+Discussion",
-                      r"Item\s+7A\.?|Item\s+8\.?"),
+    "10-K": {"mda": (r"Item\s+7\.?\s+Management'?s\s+Discussion", r"Item\s+7A\.?|Item\s+8\.?"),
              "risk": (r"Item\s+1A\.?\s+Risk\s+Factors", r"Item\s+1B\.?|Item\s+2\.?")},
     "10-Q": {"mda": (r"Item\s+2\.?\s+Management'?s\s+Discussion", r"Item\s+3\.?"),
              "risk": (r"Item\s+1A\.?\s+Risk\s+Factors", r"Item\s+2\.?")},
@@ -90,7 +92,7 @@ def _section(text: str, form: str, key: str):
         return None, f"{key} marker not found for {form}"
     rest = text[m.end():]
     e = re.search(end_pat, rest, re.IGNORECASE)
-    return rest[: e.start()] .strip() if e else rest.strip(), None
+    return (rest[:e.start()].strip() if e else rest.strip()), None
 
 
 def default_fetch(url: str) -> bytes:
@@ -171,7 +173,10 @@ def main(tickers=None, fetch=None, env=None, out_dir="layer_a_text", max_request
                 if os.path.exists(path):
                     with open(path) as fh:
                         old = json.load(fh)
-                    if old.get("sha256") != rec["sha256"]:
+                    # Hash the record AS STORED NOW. Comparing old["sha256"] to the
+                    # recomputed hash would pass a tampered file, because tampering
+                    # does not rewrite the stored hash field.
+                    if _record_sha(old) != rec["sha256"]:
                         raise RuntimeError(
                             f"layer_a_text immutability violation: {path} content changed")
                     summary["unchanged"].append((ticker, form, acc))
