@@ -403,3 +403,17 @@ def test_job_requires_a_frozen_cutoff(monkeypatch):
     mod = importlib.import_module("jobs.export_snapshot")
     with pytest.raises(SystemExit, match="SNAPSHOT_CUTOFF is required"):
         mod.main()
+
+
+def test_quarantine_reason_is_derived_labelled_and_never_invented(tmp_path):
+    facts = [_fact(1, 1, "Revenues", "5", "2025-02-01", quarantined=True),
+             _fact(2, 1, "Assets", "5", "2025-02-01", quarantined=True)]
+    facts[0]["period_start"] = None                      # matches the defect rule
+    facts[1]["period_start"] = "2024-01-01"              # flagged outside the repo's rule
+    out = str(tmp_path / "s")
+    SN.export(FakeConn(facts=facts), out, cutoff=CUT, chunk_rows=5, snapshot_id="qr")
+    rows = {r["tag"]: r for r in SN.Snapshot(out).forensic_rows(1, "quarantined")}
+    assert rows["Revenues"]["quarantine_reason"] == "DEFECT_TAG_NULL_PERIOD_START"
+    assert rows["Revenues"]["quarantine_reason_basis"] == "DERIVED_FROM_RULE"
+    assert rows["Assets"]["quarantine_reason"] == "REASON_NOT_RECORDED"
+    assert rows["Assets"]["quarantine_reason_basis"] == "NOT_RECORDED"

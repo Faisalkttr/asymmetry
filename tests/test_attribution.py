@@ -88,7 +88,7 @@ def test_unregistered_key_is_undetermined_never_guessed():
     assert A.causes_for("1009829", "RevenueFromContractWithCustomerExcludingAssessedTax",
                         "2025-01-01", "2025-12-31") == [A.FILER_TAGGING]
     assert A.causes_for("1567900", "NetIncomeLoss", "2025-01-01", "2025-12-31") == [
-        A.REPORTING_ENTITY_CHANGE, A.ACCOUNTING_CHANGE]
+        A.REPORTING_ENTITY_CHANGE]
 
 
 def test_jakk_fy2025_tagging_error_excludes_one_observation():
@@ -110,3 +110,8 @@ def test_jakk_fy2025_tagging_error_excludes_one_observation():
     q1 = flagged.get((tag, "2026-01-01", "2026-03-31"))
     assert q1 is not None and "0001185185-26-001667" in {p["accession_1"] for p in q1.pairs} | \
         {p["accession_2"] for p in q1.pairs}
+
+
+def test_blackbox_is_a_single_cause_event():
+    a = A.registry_by_key()[("1567900", "*", "", "")]
+    assert a.causes == [A.REPORTING_ENTITY_CHANGE]

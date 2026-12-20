@@ -70,3 +70,19 @@ def test_tier1_output_carries_both_definitions_and_states_the_denominator():
     assert out["revenue_reported"]["state"] in ("AVAILABLE", "PARTIAL")
     assert out["revenue_commercial"]["state"] == "UNKNOWN"
     assert "revenue_commercial" not in Q.TIER1_KEYS     # supplementary: not a scored factor
+
+
+def test_grant_dependence_is_dormant_without_components_and_never_flagged_without_threshold():
+    out = Q.evaluate_tier1(fs_with(), "T", cik=CIK)
+    g = out["grant_dependence"]
+    assert g["status"] == "NOT_ASSESSED" and g["flagged"] is None and g["threshold"] is None
+    base = [r for r in clean() if r["tag"] == REV]
+    comp = [dict(r, tag=GRANT, value=str(float(r["value"]) * 0.25)) for r in base]
+    seps = {CIK: dict(component_tags=[GRANT], evidence="e", verified="2026-12-19")}
+    Q.COMMERCIAL_SEPARATIONS[CIK] = seps[CIK]
+    try:
+        g2 = Q.evaluate_tier1(fs_with(comp), "T", cik=CIK)["grant_dependence"]
+    finally:
+        Q.COMMERCIAL_SEPARATIONS.pop(CIK)
+    assert g2["status"] == "MEASURED" and abs(g2["non_commercial_share"] - 0.25) < 1e-9
+    assert g2["flagged"] is None and g2["threshold"] is None

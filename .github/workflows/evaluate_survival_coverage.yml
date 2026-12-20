@@ -44,5 +44,7 @@ jobs:
         if: ${{ always() }}
         with:
           name: factor_coverage
-          path: factor_coverage_report.txt
+          path: |
+            factor_coverage_report.txt
+            survival_output_manifest.json
           retention-days: 30

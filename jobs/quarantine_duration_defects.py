@@ -16,16 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 
-DEFECT_TAGS = [
-    "ShareBasedCompensation",
-    "ResearchAndDevelopmentExpense",
-    "PaymentsToAcquirePropertyPlantAndEquipment",
-    "WeightedAverageNumberOfDilutedSharesOutstanding",
-    "NetIncomeLoss",
-    "IncomeTaxExpenseBenefit",
-    "InterestExpense",
-    "Revenues",
-]
+from asymx.quarantine_rules import DEFECT_TAGS
 
 ORIGINAL_TOTAL = 63     # flagged 14 Dec
 ARCHIVED_PRE_2017 = 12  # removed by the 16 Dec archive, verified in its manifest

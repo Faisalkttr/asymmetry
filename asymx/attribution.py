@@ -145,11 +145,13 @@ ATTRIBUTIONS: list = [
     ),
     Attribution(
         cik="1567900", xbrl_concept="*", period_start="", period_end="",
-        causes=[REPORTING_ENTITY_CHANGE, ACCOUNTING_CHANGE],
+        causes=[REPORTING_ENTITY_CHANGE],
         source_accessions=["0001628280-26-073547"],
         evidence=("Form 10-Q for 2026-09-30, Notes 1 and 4: reverse recapitalization, REalloys is "
                   "the accounting acquirer, not an ASC 805 business combination; history is a "
-                  "continuation of REalloys. Reviewed 19 Dec 2026."),
+                  "continuation of REalloys. One event, one cause: the Blackbox.io consolidation window "
+                  "(2026-02-25 to 2026-05-05) is recorded as a dated caveat in the continuity "
+                  "segment, not as a second cause. Reviewed 19 Dec 2026."),
         verification_status="VERIFIED_ENTITY_CHANGE",
         corrective_action=("Continuity segment at the 2026-02-24 boundary: predecessor and "
                            "successor rows are never compared with each other."),

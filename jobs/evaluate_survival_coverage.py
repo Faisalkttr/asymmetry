@@ -73,6 +73,7 @@ def main():
     missing = {name: Counter() for name, _ in FACTORS}
     examples = {name: {s: [] for s in COLUMNS} for name, _ in FACTORS}
     errors = []
+    outputs = {}                                   # D8 Layer B: every conclusion, per company
 
     for i, co in enumerate(active, 1):
         ticker = co["ticker"]
@@ -92,6 +93,11 @@ def main():
                 if status not in VALID:
                     raise ValueError(f"invalid status {status!r}")
                 stats[name][status] += 1
+                outputs.setdefault(ticker, {})[name] = dict(
+                    status=status, value=getattr(st, "value", None),
+                    band=getattr(st, "band", "NONE"),
+                    reasons=list(getattr(st, "missing_inputs", []) or []),
+                    evidence=getattr(st, "evidence", None) or {})
                 bands[name][getattr(st, "band", "NONE")] += 1
                 for m in getattr(st, "missing_inputs", []) or []:
                     missing[name][m] += 1
@@ -121,6 +127,24 @@ def main():
         print(f"{name:<20}" + "".join(f"{v:>10}" for v in row) + f"{total:>8}")
     print(f"\nRECONCILIATION: {'PASS' if reconciled else 'FAIL'} "
           f"(every factor must sum to {n})")
+
+    from asymx import output_manifest as OM
+    mpath = "survival_output_manifest.json"
+    if os.path.exists(mpath):
+        os.remove(mpath)            # fresh job workspaces never have one; a local re-run replaces
+    for t, d in outputs.items():     # a factor that errored has no conclusion: record that, not a gap
+        for name, _ in FACTORS:
+            d.setdefault(name, dict(status="ERROR", value=None, band=None, reasons=["no conclusion"],
+                                    evidence={}))
+    man = OM.build(outputs, [name for name, _ in FACTORS], evaluation_date=ASOF,
+                   policy_version=R.FORMULA_VERSION, calculation_version=R.FORMULA_VERSION,
+                   code_commit=os.environ.get("GITHUB_SHA"),
+                   snapshot_meta=(src.snap.meta if src.kind == "snapshot" else None),
+                   snapshot_run_id=os.environ.get("SNAPSHOT_RUN_ID") or None,
+                   universe_size=n, engine="survival")
+    OM.write(mpath, man)
+    OM.verify(mpath)
+    print(f"wrote {mpath} · input {man['input']['kind']} · output sha256 {man[OM.CHECKSUM_FIELD][:16]}...")
 
     print("\n=== BANDS (valid states only) ===")
     for name, _ in FACTORS:

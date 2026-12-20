@@ -646,6 +646,23 @@ def revenue_definitions(fs, cik=None, separations=None):
         st, _num(val), raw_value=_num(val), calculation_valid=True, evidence=ev)}
 
 
+def grant_dependence(rd):
+    """D5: material grant dependence, flagged for later business-quality analysis. DORMANT until
+    component data exists: NOT_ASSESSED when revenue cannot be separated. When it can, the
+    non-commercial share is reported but NO flag is raised, because the client has not approved
+    a materiality threshold for it (threshold None, flagged None; never guessed)."""
+    c = rd["commercial"]
+    if c.state not in ("AVAILABLE", "PARTIAL"):
+        return dict(status="NOT_ASSESSED", reason=REASON_NOT_SEPARABLE, non_commercial_share=None,
+                    threshold=None, flagged=None)
+    ev = c.evidence
+    rep = ev["reported"]
+    share = (ev["non_commercial"] / rep) if rep else None
+    return dict(status="MEASURED", reason=None, non_commercial_share=share,
+                threshold=None, flagged=None,
+                note="no approved threshold: share reported, flag not raised")
+
+
 def evaluate_tier1(fs, ticker=None, basis=None, cik=None):
     """All Tier 1 factors for one company as plain dicts (JSON-serialisable)."""
     if ticker in SPECIALIST_REIT_PENDING:
@@ -683,6 +700,7 @@ def evaluate_tier1(fs, ticker=None, basis=None, cik=None):
     out["revenue_denominator"] = REVENUE_REPORTED       # every ratio above uses reported GAAP revenue
     out["revenue_reported"] = rd["reported"].to_dict()
     out["revenue_commercial"] = rd["commercial"].to_dict()
+    out["grant_dependence"] = grant_dependence(rd)
     states = [out[k]["state"] for k in TIER1_KEYS]
     applicable = [s for s in states if s != "NOT_APPLICABLE"]
     score = sum(1.0 if s == "AVAILABLE" else 0.5 if s == "PARTIAL" else 0.0

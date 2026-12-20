@@ -219,6 +219,8 @@ def export(conn, out_dir, cutoff=None, phases=PHASE_ORDER, chunk_rows=DEFAULT_CH
                 n += 1
                 rec = _write_chunk(out_dir, phase, n, rows)
                 rec["wire_bytes_estimate"] = (meter.bytes - before) if meter else None
+                rec["cutoff"] = plan["cutoff"]              # frozen; identical on every chunk
+                rec["snapshot_id"] = plan["snapshot_id"]
                 prog["chunks"].append(rec)
                 lo = rec["last_id"]
                 _write_json(progress_path, prog)          # progress is durable after every chunk
@@ -353,7 +355,13 @@ class Snapshot:
         factor selection, and never add dimensioned components together."""
         if phase not in ("dimensioned", "quarantined"):
             raise SnapshotError("forensic_rows serves the 'dimensioned' or 'quarantined' phase")
-        return self._filter(self._other.get((phase, cik), ()), asof, tags)
+        out = self._filter(self._other.get((phase, cik), ()), asof, tags)
+        if phase == "quarantined":
+            from asymx.quarantine_rules import derived_reason
+            for d in out:                       # labelled derived, never stored in the database
+                d["quarantine_reason"], d["quarantine_reason_basis"] = derived_reason(
+                    d["tag"], d["period_start"])
+        return out
 
     def row_count(self):
         return self.meta["rows_by_phase"].get("core", 0)

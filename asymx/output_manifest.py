@@ -1,4 +1,4 @@
-"""D8 Layer B: immutable OUTPUT snapshot manifest for a quality run (client letter 19 Dec).
+"""D8 Layer B: immutable OUTPUT snapshot manifest for a quality or survival run (client letter 19 Dec).
 
 Layer A (the input snapshot) is asymx/snapshot.py. Layer B records what a run produced and
 exactly what it was produced from, so a result can be reproduced and audited later:
@@ -47,7 +47,7 @@ def evidence_refs(ev):
 
 
 def _factor_row(f):
-    return dict(state=f["state"], value=f.get("value"), raw_value=f.get("raw_value"),
+    return dict(state=f.get("state") or f.get("status"), value=f.get("value"), raw_value=f.get("raw_value"),
                 band=f.get("band"), flags=sorted(f.get("flags") or []),
                 reasons=list(f.get("reasons") or []), reason_code=f.get("reason"),
                 calculation_valid=f.get("calculation_valid"),
@@ -56,7 +56,7 @@ def _factor_row(f):
 
 def build(results, factors, *, evaluation_date, policy_version, calculation_version,
           code_commit, source_cutoff=None, snapshot_meta=None, snapshot_run_id=None,
-          universe_size=None):
+          universe_size=None, engine="quality"):
     """results: {ticker: tier1 dict}. snapshot_meta: Layer A meta.json dict, or None for a
     live read (then the input is recorded as NOT snapshot-backed, never as a snapshot)."""
     if snapshot_meta:
@@ -69,7 +69,7 @@ def build(results, factors, *, evaluation_date, policy_version, calculation_vers
                    snapshot_run_id=None, snapshot_cutoff=None)
         cutoff = source_cutoff
     companies = {t: {f: _factor_row(r[f]) for f in factors} for t, r in sorted(results.items())}
-    body = dict(format=FORMAT, evaluation_date=str(evaluation_date), source_cutoff=cutoff,
+    body = dict(format=FORMAT, engine=engine, evaluation_date=str(evaluation_date), source_cutoff=cutoff,
                 policy_version=policy_version, calculation_version=calculation_version,
                 code_commit=code_commit or "UNRECORDED", input=inp, factors=list(factors),
                 universe_size=universe_size if universe_size is not None else len(companies),

@@ -93,3 +93,26 @@ def test_quality_job_emits_verified_manifest_tied_to_snapshot(tmp_path, monkeypa
     assert man["input"]["snapshot_id"] == "q" and man["input"]["snapshot_run_id"] == "777"
     assert man["code_commit"] == "deadbeef" and man["universe_size"] == len(man["companies"])
     assert man["input"]["snapshot_manifest_sha256"] == SN.Snapshot(out).meta["manifest_sha256"]
+
+
+def test_survival_job_emits_verified_manifest_tied_to_snapshot(tmp_path, monkeypatch, capsys):
+    facts = [_fact(1, 1, "Revenues", "20000000", "2025-02-01")]
+    out = str(tmp_path / "snap")
+    SN.export(FakeConn(facts=facts), out, cutoff=CUT, chunk_rows=3, snapshot_id="sv")
+    monkeypatch.setenv("FACTS_SNAPSHOT", out)
+    monkeypatch.setenv("SNAPSHOT_RUN_ID", "888")
+    monkeypatch.setenv("GITHUB_SHA", "cafe")
+    monkeypatch.delenv("NEON_DSN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    m = importlib.import_module("jobs.evaluate_survival_coverage")
+    try:
+        m.main()
+    except SystemExit:
+        pass
+    assert "survival_output_manifest.json" in capsys.readouterr().out
+    man = OM.verify(str(tmp_path / "survival_output_manifest.json"))
+    assert man["engine"] == "survival" and man["policy_version"].startswith("survival-")
+    assert man["input"]["snapshot_id"] == "sv" and man["input"]["snapshot_run_id"] == "888"
+    assert len(man["factors"]) == 9
+    assert all(set(r) == set(man["factors"]) for r in man["companies"].values())
+    assert man["universe_size"] == len(man["companies"])
