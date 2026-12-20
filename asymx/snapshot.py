@@ -145,6 +145,14 @@ def _write_chunk(out_dir, phase, n, rows):
                 sha256=_sha_file(path))
 
 
+QUARANTINE_REASON_POLICY = (
+    "The database stores no quarantine reason, only a boolean. Reasons shown by the reader are an "
+    "INFERENCE from the one repository rule that sets the flag (basis DERIVED_FROM_RULE, "
+    "is_recorded_fact false) and can be wrong for a row quarantined for some other reason that also "
+    "matches the rule. Rows outside the rule report REASON_NOT_RECORDED. An externally supplied "
+    "record (basis EXTERNAL_RECORD) overrides the inference for that row; the two are never merged.")
+
+
 def _plan(out_dir, cutoff, phases, chunk_rows, snapshot_id):
     """Freeze cutoff and scope BEFORE the first chunk. On resume the plan must be identical."""
     p = os.path.join(out_dir, "plan.json")
@@ -237,13 +245,37 @@ def _finalise(out_dir, plan, prog, comps, meter, extra, scoped_count):
     per_phase = {p: sum(r["rows"] for r in prog["chunks"] if r["phase"] == p) for p in PHASE_ORDER}
     total = sum(per_phase[p] for p in phases)
     tags, dims = set(), 0
+    dim_by_phase = {p: [0, 0] for p in PHASE_ORDER}          # [rows with a dimension, rows without]
+    ti, di = FACT_COLUMNS.index("tag"), FACT_COLUMNS.index("dimension_key")
     for rec in prog["chunks"]:
         with gzip.open(os.path.join(out_dir, rec["file"]), "rt") as f:
             for line in f:
                 row = json.loads(line)
-                tags.add(row[FACT_COLUMNS.index("tag")])
-                if row[FACT_COLUMNS.index("dimension_key")]:
+                tags.add(row[ti])
+                has_dim = bool(row[di])
+                dim_by_phase[rec["phase"]][0 if has_dim else 1] += 1
+                if has_dim:
                     dims += 1
+    # Coverage verification (client D11 steps 6 to 7): runs on EVERY finalisation, so a resumed
+    # export is checked exactly like an uninterrupted one. Row counts alone would let a lost tag
+    # family or a mis-phased dimensioned row through.
+    if dim_by_phase["core"][0]:
+        raise SnapshotError(f"{dim_by_phase['core'][0]:,} dimensioned rows landed in the core phase: "
+                            f"normal selection would see them; the export is NOT accepted")
+    if dim_by_phase["dimensioned"][1]:
+        raise SnapshotError(f"{dim_by_phase['dimensioned'][1]:,} undimensioned rows landed in the "
+                            f"dimensioned phase; the export is NOT accepted")
+    tag_cov = None
+    if scoped_count is not None and scoped_count.get("distinct_tags") is not None:
+        want_tags = int(scoped_count["distinct_tags"])
+        full = tuple(phases) == PHASE_ORDER
+        ok_tags = (len(tags) == want_tags) if full else (len(tags) <= want_tags)
+        tag_cov = dict(scoped_distinct_tags=want_tags, exported_distinct_tags=len(tags),
+                       phases_complete=full, matches=ok_tags)
+        if not ok_tags:
+            raise SnapshotError(f"tag coverage: exported {len(tags):,} distinct tags, scoped count "
+                                f"reports {want_tags:,}: a tag family is missing or extra; the "
+                                f"export is NOT accepted")
     chunk_list = [{k: v for k, v in r.items() if k != "wire_bytes_estimate"} for r in prog["chunks"]]
     manifest_sha = hashlib.sha256(json.dumps(chunk_list, sort_keys=True,
                                              separators=(",", ":")).encode()).hexdigest()
@@ -267,6 +299,7 @@ def _finalise(out_dir, plan, prog, comps, meter, extra, scoped_count):
                 distinct_tags=len(tags), dimensioned_rows_in_export=dims,
                 wire_bytes_estimate=sum((r.get("wire_bytes_estimate") or 0) for r in prog["chunks"]),
                 egress_estimate_bytes=(meter.bytes if meter else None), reconciliation=recon,
+                quarantine_reason_policy=QUARANTINE_REASON_POLICY, tag_coverage=tag_cov, dimension_rows_by_phase={p: dim_by_phase[p][0] for p in phases},
                 **(extra or {}))
     _write_json(os.path.join(out_dir, "meta.json"), meta)
     return meta
@@ -276,8 +309,11 @@ class Snapshot:
     """Read side. rows() serves ONLY the core phase: quarantined and dimensioned observations are
     never eligible for normal factor selection (client D9). forensic_rows() is explicit."""
 
-    def __init__(self, path):
+    def __init__(self, path, external_reasons=None):
+        """external_reasons: optional {raw_fact_id: reason} supplied from an external record of why
+        a row was quarantined. It OVERRIDES the rule-derived inference for that row (never merged)."""
         self.path = path
+        self.external_reasons = {int(k): str(v) for k, v in (external_reasons or {}).items()}
         mp = os.path.join(path, "meta.json")
         if not os.path.exists(mp):
             raise SnapshotError("no meta.json: the export is incomplete (resume it before use)")
@@ -358,9 +394,16 @@ class Snapshot:
         out = self._filter(self._other.get((phase, cik), ()), asof, tags)
         if phase == "quarantined":
             from asymx.quarantine_rules import derived_reason
-            for d in out:                       # labelled derived, never stored in the database
-                d["quarantine_reason"], d["quarantine_reason_basis"] = derived_reason(
-                    d["tag"], d["period_start"])
+            for d in out:
+                ext = self.external_reasons.get(int(d["raw_fact_id"]))
+                if ext is not None:                 # an external record beats any inference
+                    d["quarantine_reason"], d["quarantine_reason_basis"] = ext, "EXTERNAL_RECORD"
+                    d["quarantine_reason_is_recorded_fact"] = True
+                else:                               # inference from the rule; never a recorded fact
+                    d["quarantine_reason"], d["quarantine_reason_basis"] = derived_reason(
+                        d["tag"], d["period_start"])
+                    d["quarantine_reason_is_recorded_fact"] = (
+                        None if d["quarantine_reason_basis"] == "NOT_RECORDED" else False)
         return out
 
     def row_count(self):

@@ -14,7 +14,9 @@ Quality rules: UNKNOWN may only fall, AVAILABLE+PARTIAL may only rise, NOT_APPLI
 row sum must not change. Basis counts may only fall (Decision A, JAKK clear); a rise fails.
 Registered changes (baseline["pre_registered_expected_moves"]) are checked in BOTH directions:
 a registered change whose rows all stayed put emits NO_EFFECT (treated as INVESTIGATE: the fix may
-not have taken effect, the 16:14 failure class). A direction rule such as "basis counts only fall"
+not have taken effect, the 16:14 failure class). A registered change may instead PERMIT a row to move either way (`permits`, used by the v1.2 bundle
+D1, D6, D10, whose effects are not fall-only); NOT_APPLICABLE and the row sum are still enforced.
+A direction rule such as "basis counts only fall"
 is bound to its registered change (`constrains`) and does not apply once that change is retired.
 Basis companies and keys come from one registry, so their deltas must agree (same sign, and
 |d companies| <= |d keys|), else INVESTIGATE.
@@ -56,6 +58,11 @@ def compare_quality(current, basis, baseline, n):
     order = q["states_order"]
     ia, ip, iu, ina = (order.index(x) for x in ("AVAILABLE", "PARTIAL", "UNKNOWN", "NOT_APPLICABLE"))
     out = []
+    cons, perm = {}, {}
+    for m in baseline.get("pre_registered_expected_moves", []):
+        cons.update(m.get("constrains", {}))
+        for k in (m.get("permits") or {}):
+            perm.setdefault(k, []).append(m["id"])
     for f, base in q["factors"].items():
         cur = _vec(current.get(f, {}), order)
         if cur == base:
@@ -64,18 +71,21 @@ def compare_quality(current, basis, baseline, n):
             out.append((f, "REGRESSION", f"row sums to {sum(cur)}, target {n}: {cur}")); continue
         if cur[ina] != base[ina]:
             out.append((f, "REGRESSION", f"NOT_APPLICABLE moved {base[ina]} -> {cur[ina]}")); continue
+        if f in perm:
+            out.append((f, "EXPECTED_MOVE", f"{base} -> {cur} (registered, direction-agnostic: "
+                                            f"{', '.join(perm[f])}; needs row-level explanation)")); continue
         if cur[iu] > base[iu] or (cur[ia] + cur[ip]) < (base[ia] + base[ip]):
             out.append((f, "REGRESSION", f"wrong direction: UNKNOWN {base[iu]}->{cur[iu]}, "
                                          f"A+P {base[ia]+base[ip]}->{cur[ia]+cur[ip]}")); continue
         out.append((f, "EXPECTED_MOVE", f"{base} -> {cur} (needs row-level explanation: see ROW-LEVEL EXPLANATIONS)"))
     bc, bk = q["basis_guard"]["companies_with_discontinuity"], q["basis_guard"]["discontinuous_economic_keys"]
     cc, ck = basis
-    cons = {}
-    for m in baseline.get("pre_registered_expected_moves", []):
-        cons.update(m.get("constrains", {}))
     for name, b, c in (("basis companies", bc, cc), ("basis keys", bk, ck)):
         if c == b:
             out.append((name, "SAME", str(c)))
+        elif name in perm:
+            out.append((name, "EXPECTED_MOVE", f"{b} -> {c} (registered, direction-agnostic: "
+                                               f"{', '.join(perm[name])}; both directions allowed)"))
         elif name in cons and c < b:
             out.append((name, "EXPECTED_MOVE", f"{b} -> {c} (registered: decision_a, fall only)"))
         elif name in cons:

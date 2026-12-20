@@ -24,6 +24,11 @@ def scur(shift=None):
     return cur
 
 
+# The 17 Dec registered changes only (fall-only semantics), i.e. the baseline WITHOUT the v1.2 bundle.
+BASE_A = copy.deepcopy(BASE)
+BASE_A["pre_registered_expected_moves"] = [m for m in BASE["pre_registered_expected_moves"]
+                                           if m["id"] in ("r3_lineage", "decision_a", "evaluator_fix")]
+
 B0 = (BASE["quality"]["basis_guard"]["companies_with_discontinuity"],
       BASE["quality"]["basis_guard"]["discontinuous_economic_keys"])
 
@@ -65,37 +70,37 @@ def test_basis_companies_and_keys_must_agree():
 
 
 def test_fall_only_rule_is_bound_to_the_registered_change():
-    retired = copy.deepcopy(BASE)
+    retired = copy.deepcopy(BASE_A)
     retired["pre_registered_expected_moves"] = [m for m in retired["pre_registered_expected_moves"]
                                                 if m["id"] != "decision_a"]
     up = verdicts(BC.compare_quality(qcur(), (B0[0] + 2, B0[1] + 5), retired, 500))
     assert up["basis companies"] == "INVESTIGATE"            # a legitimate new entry, not a regression
-    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 2, B0[1] + 5), BASE, 500))
+    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 2, B0[1] + 5), BASE_A, 500))
     assert up["basis companies"] == "REGRESSION"             # while decision_a constrains it
 
 
 def test_unknown_falling_is_expected_move_not_a_silent_pass():
-    q = verdicts(BC.compare_quality(qcur({"accruals": {"UNKNOWN": -5, "AVAILABLE": 5}}), B0, BASE, 500))
+    q = verdicts(BC.compare_quality(qcur({"accruals": {"UNKNOWN": -5, "AVAILABLE": 5}}), B0, BASE_A, 500))
     assert q["accruals"] == "EXPECTED_MOVE"
     assert "registered:r3_lineage" not in q                  # accruals is a touched row
 
 
 def test_wrong_direction_quality_move_is_a_regression():
-    q = verdicts(BC.compare_quality(qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE, 500))
+    q = verdicts(BC.compare_quality(qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE_A, 500))
     assert q["cfo_conversion"] == "REGRESSION"
 
 
 def test_not_applicable_or_sum_change_is_a_regression():
-    q = verdicts(BC.compare_quality(qcur({"sbc_cfo": {"NOT_APPLICABLE": 1, "UNKNOWN": -1}}), B0, BASE, 500))
+    q = verdicts(BC.compare_quality(qcur({"sbc_cfo": {"NOT_APPLICABLE": 1, "UNKNOWN": -1}}), B0, BASE_A, 500))
     assert q["sbc_cfo"] == "REGRESSION"
-    q = verdicts(BC.compare_quality(qcur({"sbc_cfo": {"AVAILABLE": -1}}), B0, BASE, 500))
+    q = verdicts(BC.compare_quality(qcur({"sbc_cfo": {"AVAILABLE": -1}}), B0, BASE_A, 500))
     assert q["sbc_cfo"] == "REGRESSION"
 
 
 def test_basis_counts_may_only_fall():
-    down = verdicts(BC.compare_quality(qcur(), (B0[0] - 10, B0[1] - 30), BASE, 500))
+    down = verdicts(BC.compare_quality(qcur(), (B0[0] - 10, B0[1] - 30), BASE_A, 500))
     assert down["basis companies"] == down["basis keys"] == "EXPECTED_MOVE"
-    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 1, B0[1] + 1), BASE, 500))
+    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 1, B0[1] + 1), BASE_A, 500))
     assert up["basis companies"] == "REGRESSION"
 
 
@@ -111,7 +116,7 @@ def test_survival_deficit_cleared_and_unexplained_move():
 
 def test_render_fails_on_investigate_or_regression():
     text, bad = BC.render("quality", BC.compare_quality(
-        qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE, 500))
+        qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE_A, 500))
     assert bad == 3 and "REGRESSION" in text and "EXIT 3" in text
 
 
@@ -171,3 +176,41 @@ def test_claim_about_a_missing_company_or_wrong_target_is_rejected():
 
 def test_unvalidated_explanations_are_stated_not_implied():
     assert "NOT VALIDATED" in BC.render_explanations([], {}, validated=False)
+
+
+# ---- v1.2 bundle: D1, D6, D10 registered as direction-agnostic changes --------------------
+def test_v12_bundle_is_registered_with_ids_and_watch_sets():
+    ids = {m["id"]: m for m in BASE["pre_registered_expected_moves"]}
+    for i in ("d1_combined_rule", "d6_period_scale", "d10_scale_unverified"):
+        assert ids[i]["direction"] == "agnostic" and ids[i]["engine"] == "quality" and ids[i]["touches"]
+    assert set(ids["d10_scale_unverified"]["touches"]) == set(BASE["quality"]["factors"])
+
+
+def test_d1_can_raise_basis_counts_without_being_a_regression():
+    up = verdicts(BC.compare_quality(qcur(), (B0[0] + 3, B0[1] + 9), BASE, 500))
+    assert up["basis companies"] == up["basis keys"] == "EXPECTED_MOVE"
+    assert "basis coupling" not in up
+    dn = verdicts(BC.compare_quality(qcur(), (B0[0] - 3, B0[1] - 9), BASE, 500))
+    assert dn["basis companies"] == "EXPECTED_MOVE"
+
+
+def test_unknown_may_rise_where_d1_or_d6_permit_but_integrity_is_still_enforced():
+    q = verdicts(BC.compare_quality(qcur({"cfo_conversion": {"UNKNOWN": 4, "AVAILABLE": -4}}), B0, BASE, 500))
+    assert q["cfo_conversion"] == "EXPECTED_MOVE"            # more blocking is an intended effect
+    q = verdicts(BC.compare_quality(qcur({"sbc_cfo": {"NOT_APPLICABLE": 1, "UNKNOWN": -1}}), B0, BASE, 500))
+    assert q["sbc_cfo"] == "REGRESSION"                      # NOT_APPLICABLE still frozen
+    q = verdicts(BC.compare_quality(qcur({"sbc_cfo": {"AVAILABLE": -1}}), B0, BASE, 500))
+    assert q["sbc_cfo"] == "REGRESSION"                      # row sum still enforced
+
+
+def test_d10_available_to_partial_is_expected_and_unmoved_bundle_is_no_effect():
+    q = verdicts(BC.compare_quality(qcur({"accruals": {"AVAILABLE": -6, "PARTIAL": 6}}), B0, BASE, 500))
+    assert q["accruals"] == "EXPECTED_MOVE"
+    same = verdicts(BC.compare_quality(qcur(), B0, BASE, 500))
+    assert same["registered:d1_combined_rule"] == same["registered:d6_period_scale"] == "NO_EFFECT"
+    assert same["registered:d10_scale_unverified"] == "NO_EFFECT"
+
+
+def test_bundle_does_not_license_a_move_on_survival():
+    s = verdicts(BC.compare_survival(scur({"Runway (Op)": {"UNKNOWN": -1, "CLEARED": 1}}), BASE, 500))
+    assert s["Runway (Op)"] == "INVESTIGATE"

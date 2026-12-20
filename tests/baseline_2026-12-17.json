@@ -192,6 +192,68 @@
     "Financing"
    ],
    "source": "baseline known_defects"
+  },
+  {
+   "id": "d1_combined_rule",
+   "engine": "quality",
+   "direction": "agnostic",
+   "reason": "D1 combined block rule: the difference limb can block pairs the old rule only warned on, and the ratio and size limbs can release others; direction is NOT predicted",
+   "tickers": [],
+   "touches": [
+    "basis companies",
+    "basis keys"
+   ],
+   "permits": {
+    "basis companies": "any",
+    "basis keys": "any",
+    "accruals": "any",
+    "cfo_conversion": "any",
+    "fcf_conversion": "any",
+    "operating_margin_current": "any",
+    "operating_margin_trend": "any",
+    "sbc_revenue": "any",
+    "sbc_cfo": "any"
+   },
+   "source": "client letter 19 Dec (D1), implemented quality-v1.2; effect measured at run time"
+  },
+  {
+   "id": "d6_period_scale",
+   "engine": "quality",
+   "direction": "agnostic",
+   "reason": "D6 period-matched materiality scale: M changes per key, so blocks can rise or fall; direction is NOT predicted",
+   "tickers": [],
+   "touches": [
+    "basis keys"
+   ],
+   "permits": {
+    "basis companies": "any",
+    "basis keys": "any",
+    "accruals": "any",
+    "cfo_conversion": "any",
+    "fcf_conversion": "any",
+    "operating_margin_current": "any",
+    "operating_margin_trend": "any",
+    "sbc_revenue": "any",
+    "sbc_cfo": "any"
+   },
+   "source": "client letter 19 Dec (D6), implemented quality-v1.2"
+  },
+  {
+   "id": "d10_scale_unverified",
+   "engine": "quality",
+   "direction": "agnostic",
+   "reason": "D10: computable factors leaning on a flagged key with an unverified scale become PARTIAL (AVAILABLE to PARTIAL only; never UNKNOWN, never upward)",
+   "tickers": [],
+   "touches": [
+    "accruals",
+    "cfo_conversion",
+    "fcf_conversion",
+    "operating_margin_current",
+    "operating_margin_trend",
+    "sbc_revenue",
+    "sbc_cfo"
+   ],
+   "source": "client letter 19 Dec (D10), implemented quality-v1.2"
   }
  ]
 }
