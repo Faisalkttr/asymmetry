@@ -9,7 +9,9 @@ import datetime as dt
 import streamlit as st
 import pandas as pd
 
-st.set_page_config(page_title="ASYM-X · Command Deck", page_icon="◮",
+_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
+st.set_page_config(page_title="ASYM-X · Command Deck",
+                   page_icon=_ICON if os.path.exists(_ICON) else "◮",
                    layout="wide", initial_sidebar_state="collapsed")
 
 

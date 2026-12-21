@@ -463,3 +463,11 @@ def test_filings_by_type_is_loaded_only_on_button_click():
     i = tab.index("forms_by_type()")
     assert 'st.session_state.get("show_forms")' in tab[:i] and "Show filings by type" in tab
     assert tab.count("forms_by_type()") == 1
+
+
+def test_dashboard_uses_its_own_icon_file():
+    root = os.path.join(os.path.dirname(__file__), "..")
+    src = open(os.path.join(root, "app", "streamlit_app.py")).read()
+    assert 'page_icon=_ICON' in src and "assets" in src
+    png = os.path.join(root, "app", "assets", "icon.png")
+    assert os.path.getsize(png) > 500 and open(png, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
