@@ -165,6 +165,7 @@ HUES = ["#54f28a", "#38c7ff", "#ffb020", "#ff4fd8", "#e8c15a", "#ff4d4d", "#7aa2
 A_STAGES = {"security_type", "sic", "entity", "filings"}
 B_STAGES = {"fundamentals"}
 LAST_ERROR = ""
+_DB_DOWN = False      # set right after boot(): when the database is unreachable nothing else tries it
 
 CORE_SQL = """
 SELECT json_build_object(
@@ -204,7 +205,7 @@ def dsn():
         return ""
 
 
-@st.cache_data(ttl=900, show_spinner="Loading dashboard figures…")
+@st.cache_data(ttl=600, show_spinner="Loading dashboard figures…")
 def boot():
     import time
     import psycopg
@@ -239,6 +240,8 @@ def boot():
 def _run(sql, params=None, attempts=2, timeout=10):
     import time
     import psycopg
+    if _DB_DOWN or not dsn():
+        raise RuntimeError("database unavailable (not retried within this page load)")
     last = None
     for a in range(attempts):
         try:
@@ -323,6 +326,14 @@ def journal_rows():
                      "FROM journal ORDER BY id DESC")
     except Exception:
         return pd.DataFrame(columns=["id", "created", "title", "ticker", "stance", "body"])
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def llm_budget_rows():
+    try:
+        return query("SELECT day, provider, calls, tokens FROM llm_budget ORDER BY day DESC")
+    except Exception:
+        return pd.DataFrame()
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -415,6 +426,7 @@ if paused():
              "on the client's instruction, lifts the freeze.")
     st.stop()
 H, F, QUALS, LIVE = boot()
+_DB_DOWN = not LIVE        # one failed boot makes every other section answer instantly (empty)
 M = funnel_metrics(QUALS)
 
 st.markdown(
@@ -597,10 +609,7 @@ if nav == "Command":
         </div>""", unsafe_allow_html=True)
 
     st.write("")
-    try:
-        bud = query("SELECT day, provider, calls, tokens FROM llm_budget ORDER BY day DESC")
-    except Exception:
-        bud = pd.DataFrame()
+    bud = llm_budget_rows()
     st.markdown('<div class="panel"><h3>AI budget ledger</h3>', unsafe_allow_html=True)
     if len(bud):
         st.dataframe(bud, use_container_width=True, hide_index=True)

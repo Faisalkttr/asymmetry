@@ -451,7 +451,8 @@ def test_dashboard_fails_fast_and_caches_slow_moving_figures():
     src = open(os.path.join(os.path.dirname(__file__), "..", "app", "streamlit_app.py")).read()
     assert "for attempt in range(2):" in src and "connect_timeout=8" in src
     assert "def _run(sql, params=None, attempts=2, timeout=10)" in src
-    for fn in ("def boot()", "def universe_rows()", "def query("):
+    assert "ttl=600" in src[src.index("def boot()") - 120:src.index("def boot()")]
+    for fn in ("def universe_rows()", "def query("):
         assert "ttl=900" in src[src.index(fn) - 120:src.index(fn)], fn
 
 
@@ -471,3 +472,15 @@ def test_dashboard_uses_its_own_icon_file():
     assert 'page_icon=_ICON' in src and "assets" in src
     png = os.path.join(root, "app", "assets", "icon.png")
     assert os.path.getsize(png) > 500 and open(png, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def test_dashboard_stops_retrying_a_database_that_is_down():
+    """Screenshot 21 Dec: every empty section waited ~20 s for its own failed connection."""
+    src = open(os.path.join(os.path.dirname(__file__), "..", "app", "streamlit_app.py")).read()
+    assert "_DB_DOWN = not LIVE" in src
+    run = src[src.index("def _run("):src.index("@st.cache_data", src.index("def _run("))]
+    assert "if _DB_DOWN or not dsn():" in run and run.index("_DB_DOWN") < run.index("psycopg.connect")
+    assert "bud = llm_budget_rows()" in src
+    assert 'query("SELECT day, provider, calls, tokens FROM llm_budget' in src[src.index("def llm_budget_rows"):]
+    body = src[src.index('if nav == "Command":'):src.index('elif nav == "Universe":')]
+    assert "query(" not in body        # no uncached, uncaught query left on the home tab
