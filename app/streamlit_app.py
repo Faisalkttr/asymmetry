@@ -170,10 +170,7 @@ SELECT json_build_object(
   'universe',   (SELECT COUNT(*) FROM companies WHERE active),
   'facts',      (SELECT COUNT(*) FROM facts_raw),
   'filings',    (SELECT COUNT(*) FROM filings),
-  'latest',     (SELECT MAX(filed) FROM filings),
-  'forms',      (SELECT COALESCE(json_agg(t), '[]'::json) FROM (
-                   SELECT form, COUNT(*) AS n FROM filings
-                   GROUP BY form ORDER BY n DESC LIMIT 10) t)
+  'latest',     (SELECT MAX(filed) FROM filings)
 ) AS payload
 """
 QUALS_SQL = """
@@ -227,10 +224,9 @@ def boot():
             h = {k: int(payload.get(k) or 0) for k in
                  ("candidates", "universe", "facts", "filings")}
             h["latest"] = str(payload.get("latest") or "")[:10] or None
-            forms = [(r["form"], int(r["n"])) for r in (payload.get("forms") or [])]
             q = [(r["status"], r.get("stage") or "", r.get("reason_code") or "", int(r["n"]))
                  for r in (quals or [])]
-            return h, forms or list(SNAP_FORMS), q, True
+            return h, [], q, True
         except Exception as e:
             last = e
             time.sleep(1.0 * (attempt + 1))
@@ -250,6 +246,16 @@ def _run(sql, params=None, attempts=2, timeout=10):
             last = e
             time.sleep(1.2 * (a + 1))
     raise last
+
+
+@st.cache_data(ttl=900, show_spinner="Counting filings by type…")
+def forms_by_type():
+    """Only called when the Show button is pressed; not part of the page load."""
+    try:
+        d = query("SELECT form, COUNT(*) AS n FROM filings GROUP BY form ORDER BY n DESC LIMIT 10")
+        return [(r.form, int(r.n)) for r in d.itertuples()], True
+    except Exception:
+        return list(SNAP_FORMS), False
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -550,18 +556,29 @@ if nav == "Command":
     st.write("")
     left, right = st.columns([1.25, 1])
     with left:
-        mx = max(n for _, n in F) or 1
-        rows = ""
-        for i, (form, n) in enumerate(F):
-            w = max(3, round(n / mx * 100))
-            hue = HUES[i % len(HUES)]
-            rows += (f'<div class="bar-row"><span class="f">{_esc(form)}</span>'
-                     f'<span class="bar" style="width:{w}%;background:linear-gradient(90deg,'
-                     f'{hue}88,{hue})"></span><span class="v">{n:,}</span></div>')
-        st.markdown(f'<div class="panel"><h3>Filings by type</h3>{rows}</div>',
-                    unsafe_allow_html=True)
-        dl(pd.DataFrame(F, columns=["form", "count"]), "filings_by_type.csv",
-           "⬇ Download filings by type", "dl_forms")
+        st.markdown('<div class="panel"><h3>Filings by type</h3></div>', unsafe_allow_html=True)
+        if not st.session_state.get("show_forms"):
+            if st.button("Show filings by type", key="btn_show_forms"):
+                st.session_state["show_forms"] = True
+                st.rerun()
+        else:
+            FL, f_live = forms_by_type()
+            mx = max((n for _, n in FL), default=1) or 1
+            rows = ""
+            for i, (form, n) in enumerate(FL):
+                w = max(3, round(n / mx * 100))
+                hue = HUES[i % len(HUES)]
+                rows += (f'<div class="bar-row"><span class="f">{_esc(form)}</span>'
+                         f'<span class="bar" style="width:{w}%;background:linear-gradient(90deg,'
+                         f'{hue}88,{hue})"></span><span class="v">{n:,}</span></div>')
+            st.markdown(f'<div class="panel">{rows}</div>', unsafe_allow_html=True)
+            if not f_live:
+                st.caption("Sample figures: the database could not be read.")
+            dl(pd.DataFrame(FL, columns=["form", "count"]), "filings_by_type.csv",
+               "⬇ Download filings by type", "dl_forms")
+            if st.button("Hide", key="btn_hide_forms"):
+                st.session_state["show_forms"] = False
+                st.rerun()
     with right:
         st.markdown("""
         <div class="panel"><h3>Delivery roadmap</h3><div class="phases">

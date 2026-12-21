@@ -453,3 +453,13 @@ def test_dashboard_fails_fast_and_caches_slow_moving_figures():
     assert "def _run(sql, params=None, attempts=2, timeout=10)" in src
     for fn in ("def boot()", "def universe_rows()", "def query("):
         assert "ttl=900" in src[src.index(fn) - 120:src.index(fn)], fn
+
+
+def test_filings_by_type_is_loaded_only_on_button_click():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "app", "streamlit_app.py")).read()
+    core = src[src.index('CORE_SQL = """'):src.index('QUALS_SQL = """')]
+    assert "forms" not in core and "GROUP BY form" not in core      # not part of the page-load query
+    tab = src[src.index('if nav == "Command":'):src.index('elif nav == "Universe":')]
+    i = tab.index("forms_by_type()")
+    assert 'st.session_state.get("show_forms")' in tab[:i] and "Show filings by type" in tab
+    assert tab.count("forms_by_type()") == 1
