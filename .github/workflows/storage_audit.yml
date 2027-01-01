@@ -12,16 +12,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - uses: actions/download-artifact@v4
-        with:
-          name: facts_snapshot
-          path: snapshot_dl
-          run-id: 53095359954
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: pip install -r requirements.txt
-      - run: python -u jobs/expectations_universe.py | tee exp_report.txt
+      - run: python -u jobs/fix_app_tables.py | tee fix_report.txt
         shell: bash
         env:
-          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          TIINGO_TOKEN: ${{ secrets.TIINGO_TOKEN }}
-      - run: grep -q "EXPECTATIONS UNIVERSE REPORT" exp_report.txt
+          NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
+      - run: grep -q "APP TABLES FIXED" fix_report.txt
