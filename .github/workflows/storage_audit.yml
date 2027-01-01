@@ -11,20 +11,8 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
       - run: |
-          python -u -c "
-          import os, psycopg
-          with psycopg.connect(os.environ['NEON_DSN_COMPACT'], autocommit=True) as conn:
-              with conn.cursor() as cur:
-                  cur.execute('VACUUM FULL facts_raw')
-                  cur.execute('ANALYZE facts_raw')
-                  cur.execute(\"SELECT pg_database_size(current_database())/1048576.0, pg_total_relation_size('facts_raw')/1048576.0, (SELECT count(*) FROM facts_raw)\")
-                  db_mb, facts_mb, rows = cur.fetchone()
-                  print('VACUUM REPORT')
-                  print(f'database_size_mb={db_mb:.2f}')
-                  print(f'facts_raw_total_size_mb={facts_mb:.2f}')
-                  print(f'facts_raw_rows={rows}')
-          " | tee vacuum_report.txt
+          python -u jobs/shadow_compat.py | tee shadow_report.txt
         shell: bash
         env:
           NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
-      - run: grep -q "VACUUM REPORT" vacuum_report.txt
+      - run: grep -q "SHADOW COMPAT REPORT" shadow_report.txt
