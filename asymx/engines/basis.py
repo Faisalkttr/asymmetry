@@ -74,6 +74,17 @@ CONTINUITY_SEGMENTS: dict = {
 }
 
 VERIFICATIONS: dict = {
+    ("1124105", "NetCashProvidedByUsedInOperatingActivities",
+     "2025-01-01", "2025-09-30"): dict(
+        status=VERIFIED_ENTITY_CHANGE,
+        boundary_filed_at="2026-11-06",
+        consistent_from="2026-11-06",
+        evidence=("Q3 2026 10-Q (filed 2026-11-06, acc 0001193125-26-450334) retrospectively "
+                  "recasts prior periods for a common-control merger (reporting entity change). "
+                  "Original 2025 YTD CFO (+$6.6M) standalone; recast (-$10.2M) consolidates "
+                  "acquired entity working-capital burn. Developer filing review 1 Jan 2027. "
+                  "Factor remains UNKNOWN (boundary crossed) per client certification condition."),
+    ),
     ("1009829", "RevenueFromContractWithCustomerExcludingAssessedTax",
      "2025-01-01", "2025-12-31"): dict(
         status=VERIFIED_TAGGING_ERROR,
