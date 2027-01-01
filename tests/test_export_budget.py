@@ -71,3 +71,12 @@ def test_resume_within_budget_same_ref_allowed():
         EB.check_resume_authorized(env, ("core","dimensioned","quarantined"), scoped, partial); assert False
     except EB.ExportNotAuthorized:
         pass
+
+
+def test_delta_budget_r2_formula():
+    from asymx import export_budget as EB
+    b = EB.delta_budget(100000)
+    assert b["provisional_estimate_bytes"] == 19_000_000
+    assert b["provisional_budget_bytes"] == 28_500_000
+    assert b["conservative_ceiling_bytes"] == 120_000_000
+    assert "filed_at >" in EB.DELTA_COUNT_SQL and "period_end" not in EB.DELTA_COUNT_SQL

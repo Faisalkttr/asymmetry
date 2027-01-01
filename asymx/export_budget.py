@@ -7,6 +7,8 @@ take priority and dimensioned enrichment is deferred. Quarantined rows are expor
 forensics but never eligible for normal factor selection.
 """
 BYTES_PER_ROW = 1000
+PROVISIONAL_BYTES_PER_ROW = 190  # client R2: console-inclusive measured
+PROVISIONAL_CONTINGENCY = 1.5
 CONTINGENCY = 1.20
 RESERVE_FRACTION = 0.20
 MONTHLY_ALLOWANCE_BYTES = 5 * 1000 ** 3          # Neon free plan: 5 GB public network transfer
@@ -144,3 +146,30 @@ def check_resume_authorized(env, phases, scoped, partial):
         raise ExportNotAuthorized(f"resume projected {projected/1e6:.1f} MB exceeds approved "
                                   f"{approved/1e6:.1f} MB; fresh written authorisation required")
     return summary + " (resume within approved budget, no fresh authorisation)"
+
+
+# Delta count: filings available after the frozen cutoff, incl. amended/restated
+# facts for earlier periods (client R3: filter by filed_at, never period_end).
+DELTA_COUNT_SQL = """
+SELECT
+  COUNT(*) AS total_rows,
+  COUNT(*) FILTER (WHERE COALESCE(dimension_key,'') = ''
+                     AND COALESCE(quarantined, FALSE) = FALSE) AS undimensioned_rows,
+  COUNT(*) FILTER (WHERE COALESCE(dimension_key,'') <> ''
+                     AND COALESCE(quarantined, FALSE) = FALSE) AS dimensioned_rows,
+  COUNT(*) FILTER (WHERE COALESCE(quarantined, FALSE) = TRUE) AS quarantined_rows,
+  COUNT(DISTINCT tag) AS distinct_tags,
+  COUNT(DISTINCT cik) AS distinct_companies
+FROM facts_raw
+WHERE cik = ANY(%s) AND filed_at IS NOT NULL AND filed_at > %s AND filed_at <= %s
+"""
+
+
+def delta_budget(rows):
+    """Client R2 provisional sizing + conservative comparison. Proposal only;
+    every export needs separate written authorisation."""
+    return dict(rows=int(rows),
+                provisional_estimate_bytes=int(rows * PROVISIONAL_BYTES_PER_ROW),
+                provisional_budget_bytes=int(rows * PROVISIONAL_BYTES_PER_ROW
+                                             * PROVISIONAL_CONTINGENCY),
+                conservative_ceiling_bytes=int(rows * BYTES_PER_ROW * CONTINGENCY))
