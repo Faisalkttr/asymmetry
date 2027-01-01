@@ -10,17 +10,21 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: metadata_export
-          run-id: 53114470372
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: meta_dl
       - run: |
-          ls -R meta_dl | head -20
-          python -u jobs/restore_metadata.py | tee restore_report.txt
+          python -u -c "
+          import os, psycopg
+          with psycopg.connect(os.environ['NEON_DSN_COMPACT'], autocommit=True) as conn:
+              with conn.cursor() as cur:
+                  cur.execute('VACUUM FULL facts_raw')
+                  cur.execute('ANALYZE facts_raw')
+                  cur.execute(\"SELECT pg_database_size(current_database())/1048576.0, pg_total_relation_size('facts_raw')/1048576.0, (SELECT count(*) FROM facts_raw)\")
+                  db_mb, facts_mb, rows = cur.fetchone()
+                  print('VACUUM REPORT')
+                  print(f'database_size_mb={db_mb:.2f}')
+                  print(f'facts_raw_total_size_mb={facts_mb:.2f}')
+                  print(f'facts_raw_rows={rows}')
+          " | tee vacuum_report.txt
         shell: bash
         env:
           NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
-          META_DIR: meta_dl/metadata_export
-      - run: grep -q "METADATA RESTORE REPORT" restore_report.txt
+      - run: grep -q "VACUUM REPORT" vacuum_report.txt
