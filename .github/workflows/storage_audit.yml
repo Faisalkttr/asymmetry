@@ -4,23 +4,14 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: |
-          python -c '
-          import os, psycopg
-          print("INGESTION ESTIMATE REPORT")
-          with psycopg.connect(os.environ["NEON_DSN_COMPACT"]) as c:
-              for r in c.execute("SELECT to_char(date_trunc($$month$$,filed_at),$$YYYY-MM$$),count(*) FROM facts_raw WHERE filed_at>=$$2026-10-01$$ GROUP BY 1 ORDER BY 1"): print("facts_by_month",r[0],r[1])
-              for r in c.execute("SELECT form,count(DISTINCT accession) FROM facts_raw WHERE filed_at BETWEEN $$2026-12-01$$ AND $$2026-12-17$$ GROUP BY form ORDER BY form"): print("distinct_accessions_by_form_2026-12-01_2026-12-17",r[0],r[1])
-              r=c.execute("SELECT count(*)::float/nullif(count(DISTINCT accession),0),count(*),count(DISTINCT accession) FROM facts_raw").fetchone()
-              print("avg_facts_per_accession_overall",r[0],"total_facts",r[1],"distinct_accessions",r[2])
-          ' | tee ingestion_estimate_report.txt
+      - run: python -u jobs/dec_ingest.py | tee dec_report.txt
         shell: bash
         env:
           NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
-      - run: grep -q "INGESTION ESTIMATE REPORT" ingestion_estimate_report.txt
+      - run: grep -q "DEC INGEST REPORT" dec_report.txt
