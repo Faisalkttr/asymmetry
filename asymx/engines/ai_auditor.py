@@ -187,6 +187,14 @@ class EvidenceAuditor:
             c.verdict = CONTRADICTED
             c.reason = f"claim says positive/profit, value {value} negative"
             return
+        if value is not None and ("negative" in low or "loss" in low) and value < 0:
+            c.verdict = VERIFIED
+            c.reason = f"claim says negative/loss, value {value} negative"
+            return
+        if value is not None and ("positive" in low or "profit" in low) and value > 0:
+            c.verdict = VERIFIED
+            c.reason = f"claim says positive/profit, value {value} positive"
+            return
 
         # Rule 4: UNKNOWN state + absence claim = VERIFIED
         if state == "UNKNOWN" and ("unknown" in low or "not disclosed" in low or "no data" in low):
