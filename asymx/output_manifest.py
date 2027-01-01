@@ -11,7 +11,8 @@ the output checksum so any later edit is detected. Pure functions, no database a
 from __future__ import annotations
 import hashlib, json, os
 
-FORMAT = "asymx-quality-output/1"
+FORMAT = "asymx-quality-output/2"  # /2: evaluation_asof + asof_source
+ACCEPTED_FORMATS = (FORMAT, "asymx-quality-output/1")  # /1 readable, never written
 CHECKSUM_FIELD = "output_sha256"
 
 
@@ -92,7 +93,7 @@ def verify(path):
     manifest otherwise."""
     with open(path) as fh:
         m = json.load(fh)
-    if m.get("format") != FORMAT:
+    if m.get("format") not in ACCEPTED_FORMATS:
         raise ManifestError(f"unsupported manifest format {m.get('format')!r}")
     claimed = m.get(CHECKSUM_FIELD)
     body = {k: v for k, v in m.items() if k != CHECKSUM_FIELD}

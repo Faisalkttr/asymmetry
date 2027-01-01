@@ -566,6 +566,9 @@ def dilution(fs, horizon):
                 return State("UNKNOWN", None, evidence=ev,
                              missing_inputs=["current share data stale or absent"])
             cur, prior, acc = pts[-1], pts[-2], pts[-1].accession
+        if prior.value == 0:
+            return State("UNKNOWN", None, evidence=ev,
+                         missing_inputs=["prior-year share count is zero"])
         ratio = cur.value / prior.value
         ev.update(source_accession=acc, share_basis=basis, measurement_period_years=1,
                   periods=[prior.period_end, cur.period_end])
@@ -582,6 +585,9 @@ def dilution(fs, horizon):
         return State("UNKNOWN", None, evidence=ev,
                      missing_inputs=[f"{horizon}+1 comparable annual share points"])
     cur, first = pts[-1], pts[-1 - horizon]
+    if first.value == 0:
+        return State("UNKNOWN", None, evidence=ev,
+                     missing_inputs=["earliest annual share count is zero"])
     ev.update(source_accession=cur.accession, share_basis="basic_weighted_average",
               measurement_period_years=horizon, periods=[first.period_end, cur.period_end])
     ratio = cur.value / first.value
@@ -644,6 +650,9 @@ def post_filing_issuance(fs):
     if cv.period_end <= bs.period_end:
         return State("UNKNOWN", None, evidence=ev, missing_inputs=["cover count newer than balance sheet"])
     ev["sources"] = dict(balance_sheet=bsrc, cover_page=csrc)
+    if bs.value == 0:
+        return State("UNKNOWN", None, evidence=ev,
+                     missing_inputs=["balance-sheet share count is zero"])
     ratio = cv.value / bs.value
     if ratio >= SHARE_DISCONTINUITY or ratio <= 1 / SHARE_DISCONTINUITY:
         ev["flags"].append("SHARE_DISCONTINUITY_QUARANTINE_FOR_VERIFICATION")
