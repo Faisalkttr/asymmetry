@@ -3,27 +3,31 @@ on:
   workflow_dispatch:
 jobs:
   run:
-    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
-      EGRESS_BUDGET_MB: "30"
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/export_inactive.py | tee inactive_report.txt
-        shell: bash
-        env:
-          NEON_DSN: ${{ secrets.NEON_DSN }}
-      - run: grep -q "INACTIVE EXPORT REPORT" inactive_report.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: facts_snapshot
+          run-id: 53095359954
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: snapshot_dl
+      - uses: actions/download-artifact@v4
         with:
           name: inactive_snapshot
-          path: |
-            inactive_report.txt
-            inactive_snapshot/**
-          retention-days: 30
+          run-id: 53112159671
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: inactive_dl
+      - run: |
+          ls snapshot_dl inactive_dl
+          python -u jobs/load_compact.py | tee compact_report.txt
+        shell: bash
+        env:
+          NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
+          SNAPSHOT_DIR: snapshot_dl
+          INACTIVE_DIR: inactive_dl/inactive_snapshot
+      - run: grep -q "COMPACT LOAD REPORT" compact_report.txt
