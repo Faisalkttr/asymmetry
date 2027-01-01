@@ -22,8 +22,8 @@ for f in sorted(glob.glob('snapshot_dl/chunks/*.jsonl.gz')):
 key = os.environ['TWELVEDATA_API_KEY']
 tickers = [r[1] for r in comps]
 prices = {}
-for i in range(0, len(tickers), 50):
-    batch = ','.join(tickers[i:i+50])
+for i in range(0, len(tickers), 8):
+    batch = ','.join(tickers[i:i+8])
     url = f"https://api.twelvedata.com/quote?symbol={batch}&apikey={key}"
     try:
         data = json.load(urllib.request.urlopen(url, timeout=60))
@@ -33,7 +33,17 @@ for i in range(0, len(tickers), 50):
     for sym, q in (data or {}).items():
         if isinstance(q, dict) and q.get('close'):
             prices[sym] = float(q['close'])
-    time.sleep(8)  # free tier rate limit
+    time.sleep(61)  # free tier rate limit
+missing=[t for t in tickers if t not in prices]
+tok=os.environ.get('TIINGO_TOKEN')
+if missing and tok:
+    for t in missing[:200]:
+        try:
+            req=urllib.request.Request(f'https://api.tiingo.com/iex/{t}',headers={'Authorization':f'Token {tok}'})
+            d=json.load(urllib.request.urlopen(req,timeout=30))
+            if d and d[0].get('last'): prices[t]=float(d[0]['last'])
+        except Exception: pass
+        time.sleep(1)
 print('prices', len(prices), 'of', len(tickers))
 
 stats = collections.Counter(); results = []
