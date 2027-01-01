@@ -13,4 +13,4 @@ def test_missing_capital_intensity_unknown():
     assert implied_growth(5000, 1000, 0.15, None)["status"] == "UNKNOWN"
 
 def test_gap():
-    assert({"status": "OK", "implied_growth_5y": 0.05}, 0.12)abs(expectation_gap({"status": "OK", "implied_growth_5y": 0.05}, 0.12)["gap_pp"] - 7.0) < 1e-9
+    assert abs(expectation_gap({"status": "OK", "implied_growth_5y": 0.05}, 0.12)["gap_pp"] - 7.0) < 1e-9
