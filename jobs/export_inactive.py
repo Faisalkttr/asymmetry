@@ -13,7 +13,7 @@ with store.conn(S.neon_dsn) as c:
     c.execute("SET TRANSACTION READ ONLY")
     while True:
         rows = c.execute(
-            f"SELECT {','.join(FACT_COLUMNS)} FROM facts_raw f "
+            f"SELECT {','.join('f.'+c for c in FACT_COLUMNS)} FROM facts_raw f "
             "LEFT JOIN companies co ON co.cik=f.cik "
             "WHERE (co.cik IS NULL OR NOT co.active) AND f.raw_fact_id > %s "
             "ORDER BY f.raw_fact_id LIMIT 10000", (last,)).fetchall()
