@@ -3,26 +3,24 @@ on:
   workflow_dispatch:
 jobs:
   run:
-    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
-      EGRESS_BUDGET_MB: "250"
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/export_metadata.py | tee metadata_report.txt
-        shell: bash
-        env:
-          NEON_DSN: ${{ secrets.NEON_DSN }}
-      - run: grep -q "METADATA EXPORT REPORT" metadata_report.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: metadata_export
-          path: |
-            metadata_report.txt
-            metadata_export/**
-          retention-days: 30
+          run-id: 53114470372
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: meta_dl
+      - run: |
+          ls -R meta_dl | head -20
+          python -u jobs/restore_metadata.py | tee restore_report.txt
+        shell: bash
+        env:
+          NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
+          META_DIR: meta_dl/metadata_export
+      - run: grep -q "METADATA RESTORE REPORT" restore_report.txt
