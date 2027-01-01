@@ -157,6 +157,19 @@ ATTRIBUTIONS: list = [
                            "successor rows are never compared with each other."),
         regression_test_id="tests/test_continuity_segments.py::test_successor_evaluation_excludes_predecessor",
     ),
+    Attribution(
+        cik="1124105", xbrl_concept="NetCashProvidedByUsedInOperatingActivities",
+        period_start="2025-01-01", period_end="2025-09-30",
+        causes=[REPORTING_ENTITY_CHANGE],
+        source_accessions=["0001193125-26-450334"],
+        evidence=("Q3 2026 10-Q filed 2026-11-06 retrospectively recasts prior periods for a "
+                  "common-control merger; 2025 YTD CFO +6.6M standalone to -10.2M consolidated. "
+                  "Developer filing review 1 Jan 2027."),
+        verification_status="VERIFIED_ENTITY_CHANGE",
+        corrective_action=("Boundary 2026-11-06 recorded; accruals remains UNKNOWN "
+                           "(boundary crossed) per client certification condition."),
+        regression_test_id="tests/test_attribution.py::test_gyre_cfo_entity_change_registered",
+    ),
 ]
 
 

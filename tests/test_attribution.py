@@ -115,3 +115,11 @@ def test_jakk_fy2025_tagging_error_excludes_one_observation():
 def test_blackbox_is_a_single_cause_event():
     a = A.registry_by_key()[("1567900", "*", "", "")]
     assert a.causes == [A.REPORTING_ENTITY_CHANGE]
+
+
+def test_gyre_cfo_entity_change_registered():
+    reg = A.registry_by_key()
+    a = reg[("1124105", "NetCashProvidedByUsedInOperatingActivities",
+             "2025-01-01", "2025-09-30")]
+    assert a.causes == [A.REPORTING_ENTITY_CHANGE]
+    assert a.verification_status == "VERIFIED_ENTITY_CHANGE"
