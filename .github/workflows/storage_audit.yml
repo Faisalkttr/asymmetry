@@ -7,23 +7,23 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
-      EGRESS_BUDGET_MB: "5"
+      EGRESS_BUDGET_MB: "30"
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/inventory_reconciliation.py | tee inventory_report.txt
+      - run: python -u jobs/export_inactive.py | tee inactive_report.txt
         shell: bash
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
-      - run: grep -q "INVENTORY RECONCILIATION REPORT" inventory_report.txt
+      - run: grep -q "INACTIVE EXPORT REPORT" inactive_report.txt
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: inventory_reconciliation
+          name: inactive_snapshot
           path: |
-            inventory_report.txt
-            inventory_reconciliation.json
+            inactive_report.txt
+            inactive_snapshot/**
           retention-days: 30
