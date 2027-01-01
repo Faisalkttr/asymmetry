@@ -1,0 +1,9 @@
+[
+ {"ticker":"ALOY","factor":"cfo_conversion","from":"UNKNOWN","to":"PARTIAL","reason":"aloy_segment CONTINUITY_SEGMENTS boundary 2026-02-24"},
+ {"ticker":"ALOY","factor":"sbc_cfo","from":"UNKNOWN","to":"PARTIAL","reason":"aloy_segment CONTINUITY_SEGMENTS boundary 2026-02-24"},
+ {"ticker":"AMSC","factor":"accruals","from":"UNKNOWN","to":"PARTIAL","reason":"r3_lineage fiscal-lineage guard"},
+ {"ticker":"AMSC","factor":"cfo_conversion","from":"UNKNOWN","to":"PARTIAL","reason":"r3_lineage fiscal-lineage guard"},
+ {"ticker":"AMSC","factor":"fcf_conversion","from":"UNKNOWN","to":"PARTIAL","reason":"r3_lineage fiscal-lineage guard"},
+ {"ticker":"JAKK","factor":"operating_margin_current","from":"UNKNOWN","to":"AVAILABLE","reason":"jakk_verification VERIFIED_TAGGING_ERROR"},
+ {"ticker":"JAKK","factor":"sbc_revenue","from":"UNKNOWN","to":"AVAILABLE","reason":"jakk_verification VERIFIED_TAGGING_ERROR"}
+]
