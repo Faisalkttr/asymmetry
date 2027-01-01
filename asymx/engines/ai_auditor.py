@@ -60,12 +60,12 @@ class DossierAudit:
 
     @property
     def is_approved(self) -> bool:
-        """Hard gate: Zero contradictions allowed. At least 50% verified."""
+        """Hard gate ai-v1.1: zero contradictions, at least 70% verified, else NO_RANK."""
         if self.contradicted > 0:
             return False
         if self.total_claims == 0:
             return False
-        return (self.verified / self.total_claims) >= 0.50
+        return (self.verified / self.total_claims) >= 0.70
 
     def to_dict(self):
         return {

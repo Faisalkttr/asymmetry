@@ -54,5 +54,12 @@
   "from": "UNKNOWN",
   "to": "PARTIAL",
   "reason": "jakk_verification consequential_row: trend depends on current-margin availability; baseline reason 'current margin unavailable'"
+ },
+ {
+  "ticker": "GYRE",
+  "factor": "accruals",
+  "from": "AVAILABLE",
+  "to": "UNKNOWN",
+  "reason": "v12_leg_consultation_accruals_cfo: v1.1 selected restated CFO prior-YTD leg (-10,185,000, 0001193125-26-450334) without consulting its basis key; baseline value -0.17547925798666741 reproduced exactly with restated leg, -0.07801975264290825 with original; filing review open, factor stays UNKNOWN"
  }
 ]

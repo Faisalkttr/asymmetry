@@ -50,3 +50,24 @@ def test_count_sql_is_one_aggregate_statement():
 def test_export_workflow_has_no_default_budget():
     s = open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "export_snapshot.yml")).read()
     assert "inputs.export_budget_mb" in s and "|| '400'" not in s
+
+
+def test_resume_within_budget_same_ref_allowed():
+    import json as _j
+    from asymx import export_budget as EB
+    scoped = {"total_rows": 1098620, "undimensioned_rows": 1098577,
+              "dimensioned_rows": 0, "quarantined_rows": 43, "distinct_tags": 56}
+    env = {"EXPORT_AUTHORIZATION_REF": "ASYM-RESET-2027-01-01", "EGRESS_BUDGET_MB": "1318.3"}
+    partial = {"approval_ref": "ASYM-RESET-2027-01-01", "bytes_transferred": 70e6,
+               "rows_remaining": 500000}
+    assert "resume within" in EB.check_resume_authorized(env, ("core","dimensioned","quarantined"), scoped, partial)
+    partial["bytes_transferred"] = 1200e6
+    try:
+        EB.check_resume_authorized(env, ("core","dimensioned","quarantined"), scoped, partial); assert False
+    except EB.ExportNotAuthorized:
+        pass
+    partial = {"approval_ref": "OTHER", "bytes_transferred": 1e6, "rows_remaining": 1000}
+    try:
+        EB.check_resume_authorized(env, ("core","dimensioned","quarantined"), scoped, partial); assert False
+    except EB.ExportNotAuthorized:
+        pass

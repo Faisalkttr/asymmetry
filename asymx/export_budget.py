@@ -123,3 +123,24 @@ def check_export_authorized(env, phases, scoped):
                                   f"ceiling {ceiling/1e6:,.1f} MB for {list(phases)}")
     return (f"export authorised by reference {ref!r}: budget {approved/1e6:,.1f} MB "
             f"(formula ceiling {ceiling/1e6:,.1f} MB)")
+
+
+def check_resume_authorized(env, phases, scoped, partial):
+    """Resume within the approved budget+reference needs no fresh authorisation.
+    partial: dict with approval_ref, bytes_transferred, rows_remaining.
+    Exceeding the budget or a different reference refuses before any connection."""
+    summary = check_export_authorized(env, phases, scoped)
+    if partial is None:
+        return summary
+    ref = (env.get("EXPORT_AUTHORIZATION_REF") or "").strip()
+    if partial.get("approval_ref") != ref:
+        raise ExportNotAuthorized("partial export carries a different approval reference; "
+                                  "fresh written authorisation required")
+    from asymx import egress_guard
+    approved = egress_guard.budget_bytes(env)
+    projected = float(partial.get("bytes_transferred") or 0) + \
+        int(partial.get("rows_remaining", 0)) * BYTES_PER_ROW
+    if projected > approved:
+        raise ExportNotAuthorized(f"resume projected {projected/1e6:.1f} MB exceeds approved "
+                                  f"{approved/1e6:.1f} MB; fresh written authorisation required")
+    return summary + " (resume within approved budget, no fresh authorisation)"
