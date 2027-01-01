@@ -21,7 +21,9 @@ for f in sorted(glob.glob('snapshot_dl/chunks/*.jsonl.gz')):
 
 key = os.environ['TWELVEDATA_API_KEY']
 tickers = [r[1] for r in comps]
-prices = {}
+prices = json.load(open('prices_cache.json')) if os.path.exists('prices_cache.json') else {}
+tickers_all=tickers
+tickers=[t for t in tickers if t not in prices]
 for i in range(0, len(tickers), 8):
     batch = ','.join(tickers[i:i+8])
     url = f"https://api.twelvedata.com/quote?symbol={batch}&apikey={key}"
@@ -44,16 +46,17 @@ if missing and tok:
             if d and d[0].get('last'): prices[t]=float(d[0]['last'])
         except Exception: pass
         time.sleep(1)
-print('prices', len(prices), 'of', len(tickers))
+json.dump(prices, open('prices_cache.json','w'))
+print('prices', len(prices), 'of', len(tickers_all))
 
 stats = collections.Counter(); results = []
-for t in tickers:
+for t in tickers_all:
     rev = best.get((t, 'RevenueFromContractWithCustomerExcludingAssessedTax'))
     op = best.get((t, 'OperatingIncomeLoss')); sh = best.get((t, 'shares'))
     if not (rev and op and sh and t in prices):
         stats['UNKNOWN_INPUT'] += 1; continue
-    margin = op[5] / rev[5] if rev[5] else None
-    r = implied_growth(prices[t] * sh[5], rev[5], margin, 0.30)
+    margin = float(op[5]) / float(rev[5]) if float(rev[5]) else None
+    r = implied_growth(prices[t] * float(sh[5]), float(rev[5]), margin, 0.30)
     stats[r['status']] += 1
     if r['status'] == 'OK':
         results.append((t, round(r['implied_growth_5y'] * 100, 1)))
