@@ -56,7 +56,7 @@ def _factor_row(f):
 
 def build(results, factors, *, evaluation_date, policy_version, calculation_version,
           code_commit, source_cutoff=None, snapshot_meta=None, snapshot_run_id=None,
-          universe_size=None, engine="quality"):
+          universe_size=None, engine="quality", asof_source=None):
     """results: {ticker: tier1 dict}. snapshot_meta: Layer A meta.json dict, or None for a
     live read (then the input is recorded as NOT snapshot-backed, never as a snapshot)."""
     if snapshot_meta:
@@ -69,7 +69,8 @@ def build(results, factors, *, evaluation_date, policy_version, calculation_vers
                    snapshot_run_id=None, snapshot_cutoff=None)
         cutoff = source_cutoff
     companies = {t: {f: _factor_row(r[f]) for f in factors} for t, r in sorted(results.items())}
-    body = dict(format=FORMAT, engine=engine, evaluation_date=str(evaluation_date), source_cutoff=cutoff,
+    body = dict(format=FORMAT, engine=engine, evaluation_date=str(evaluation_date),
+                evaluation_asof=str(evaluation_date), asof_source=asof_source, source_cutoff=cutoff,
                 policy_version=policy_version, calculation_version=calculation_version,
                 code_commit=code_commit or "UNRECORDED", input=inp, factors=list(factors),
                 universe_size=universe_size if universe_size is not None else len(companies),

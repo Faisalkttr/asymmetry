@@ -17,9 +17,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 from asymx.facts_source import open_source, print_header
+from asymx import eval_asof as EA
 from asymx.engines import survival_rules as R
 
-ASOF = date.today().isoformat()
+ASOF = None  # resolved in main() via asymx.eval_asof; never a module-level wall clock
+ASOF_SOURCE = None
 VALID = ("TRIGGERED", "CLEARED", "UNKNOWN")
 COLUMNS = ("TRIGGERED", "CLEARED", "UNKNOWN", "SKIPPED", "ERROR")
 
@@ -46,7 +48,17 @@ def _record_error(errors, ticker, factor, stage, exc):
 
 
 def main():
+    global ASOF, ASOF_SOURCE
     src = open_source()
+    _bpath = os.environ.get("COMPARE_BASELINE", "").strip()
+    _base = None
+    if _bpath:
+        from asymx import baseline_compare as _BC
+        _base = _BC.load(_bpath)
+    _resolved = EA.resolve_asof(compare_baseline=_base,
+                                snapshot_meta=getattr(getattr(src, "snap", None), "meta", None),
+                                source_kind=src.kind, env=os.environ)
+    ASOF, ASOF_SOURCE = _resolved["asof"], _resolved["source"]
     active = sorted(src.companies(), key=lambda r: r["ticker"])
     db_b = fr = None
     if src.kind == "database":
@@ -61,7 +73,7 @@ def main():
 
     n = len(active)
     print("=== SURVIVAL FACTOR COVERAGE (survival-v1.0) ===")
-    print(f"asof: {ASOF} | target: {n} companies")
+    print(f"asof: {ASOF} (source={ASOF_SOURCE}) | target: {n} companies")
     print_header(src)
     if db_b is not None:
         print(f"database now: {_sizes(db_b)}")
@@ -141,7 +153,7 @@ def main():
                    code_commit=os.environ.get("GITHUB_SHA"),
                    snapshot_meta=(src.snap.meta if src.kind == "snapshot" else None),
                    snapshot_run_id=os.environ.get("SNAPSHOT_RUN_ID") or None,
-                   universe_size=n, engine="survival")
+                   universe_size=n, engine="survival", asof_source=ASOF_SOURCE)
     OM.write(mpath, man)
     OM.verify(mpath)
     print(f"wrote {mpath} · input {man['input']['kind']} · output sha256 {man[OM.CHECKSUM_FIELD][:16]}...")

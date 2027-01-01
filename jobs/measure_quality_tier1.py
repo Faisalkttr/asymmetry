@@ -16,11 +16,13 @@ from asymx.config import S
 from asymx import store
 from asymx import storage_guard
 from asymx.facts_source import open_source, print_header
+from asymx import eval_asof as EA
 from asymx.engines import quality_rules as Q
 from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
 
-ASOF = date.today().isoformat()
+ASOF = None  # resolved in main() via asymx.eval_asof; never a module-level wall clock
+ASOF_SOURCE = None
 TAGS = list(Q.REV_TAGS) + [Q.NI, Q.OCF, Q.CAPEX, Q.EBIT, Q.SBC, Q.ASSETS]
 FACTORS = ["accruals", "cfo_conversion", "fcf_conversion", "operating_margin_current",
            "operating_margin_trend", "sbc_revenue", "sbc_cfo"]
@@ -131,7 +133,17 @@ def self_check(results, counts, rt, n):
 
 
 def main():
+    global ASOF, ASOF_SOURCE
     src = open_source()
+    _bpath = os.environ.get("COMPARE_BASELINE", "").strip()
+    _base = None
+    if _bpath:
+        from asymx import baseline_compare as _BC
+        _base = _BC.load(_bpath)
+    _resolved = EA.resolve_asof(compare_baseline=_base,
+                                snapshot_meta=getattr(getattr(src, "snap", None), "meta", None),
+                                source_kind=src.kind, env=os.environ)
+    ASOF, ASOF_SOURCE = _resolved["asof"], _resolved["source"]
     print_header(src)
     cos = sorted(src.companies(), key=lambda r: r["ticker"])
     raw = src.all_rows(asof=ASOF, tags=TAGS)
@@ -153,7 +165,7 @@ def main():
             diag.append((co["ticker"], d))
 
     n = len(cos)
-    print(f"=== QUALITY TIER 1 COVERAGE · REAL ENGINE · as-of {ASOF} · {n} companies ===")
+    print(f"=== QUALITY TIER 1 COVERAGE · REAL ENGINE · as-of {ASOF} (source={ASOF_SOURCE}) · {n} companies ===")
     print(f"formula {Q.FORMULA_VERSION} · database now: "
           + (storage_guard.describe(db) if db is not None else "not read (snapshot run)"))
     counts, reasons, flags, bands, examples = summarise(results)
@@ -339,7 +351,7 @@ def main():
                    code_commit=os.environ.get("GITHUB_SHA"),
                    snapshot_meta=(src.snap.meta if src.kind == "snapshot" else None),
                    snapshot_run_id=os.environ.get("SNAPSHOT_RUN_ID") or None,
-                   universe_size=n)
+                   universe_size=n, asof_source=ASOF_SOURCE)
     OM.write(mpath, man)
     OM.verify(mpath)
     print(f"wrote {mpath} · input {man['input']['kind']} · output sha256 {man[OM.CHECKSUM_FIELD][:16]}...")

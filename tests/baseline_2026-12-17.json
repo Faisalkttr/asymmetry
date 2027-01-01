@@ -2,6 +2,7 @@
  "baseline_id": "2026-12-17-live",
  "purpose": "Frozen target for compare mode. A post-reset run on the snapshot must reproduce these counts, or the delta must be explained before acceptance.",
  "provenance": {
+    "asof": "2026-12-17",
   "quality_report": "quality_tier1_report(1).txt @ 2026-12-17T13:56:34Z",
   "survival_report": "factor_coverage_report.txt, asof 2026-12-17",
   "db_bytes_at_quality_run": 822206464,

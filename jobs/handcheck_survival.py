@@ -10,10 +10,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 from asymx.facts_source import open_source, print_header
+from asymx import eval_asof as EA
 from asymx.engines import survival_rules as R
 
 TICKERS = ["FSLR", "BHC", "GRAL"]          # LOCKED before any verdict
-ASOF = date.today().isoformat()
+ASOF = None  # resolved in main() via asymx.eval_asof; never a module-level wall clock
+ASOF_SOURCE = None
 
 CASH = ["CashAndCashEquivalentsAtCarryingValue",
         "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
@@ -80,11 +82,14 @@ def ttm(rows, tag):
 
 
 def main():
-    global SRC, CO
+    global SRC, CO, ASOF, ASOF_SOURCE
     SRC = open_source()
+    _resolved = EA.resolve_asof(snapshot_meta=getattr(getattr(SRC, "snap", None), "meta", None),
+                                source_kind=SRC.kind, env=os.environ)
+    ASOF, ASOF_SOURCE = _resolved["asof"], _resolved["source"]
     CO = {c["ticker"]: c for c in SRC.companies()}
     print_header(SRC)
-    print(f"HAND-CHECK  asof={ASOF}  policy=survival-v1.0  READ-ONLY  no score\n")
+    print(f"HAND-CHECK  asof={ASOF} (source={ASOF_SOURCE})  policy=survival-v1.0  READ-ONLY  no score\n")
     for t in TICKERS:
         co = CO.get(t)
         if not co:

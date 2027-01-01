@@ -18,12 +18,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.config import S
 from asymx import store
 from asymx.facts_source import open_source, print_header
+from asymx import eval_asof as EA
 from asymx.engines import quality_rules as Q
 from asymx.engines import basis as B
 from asymx.engines.survival_rules import FactSet
 
 TICKERS = ["AAOI", "AAL", "ALNT"]      # LOCKED 16 Dec 2026 before any computed value was seen
-ASOF = date.today().isoformat()
+ASOF = None  # resolved in main() via asymx.eval_asof; never a module-level wall clock
+ASOF_SOURCE = None
 SRC = None
 TAGS = list(Q.REV_TAGS) + [Q.NI, Q.OCF, Q.CAPEX, Q.EBIT, Q.SBC, Q.ASSETS]
 
@@ -130,11 +132,14 @@ def show(tag, res, why, cik):
 
 
 def main():
-    global SRC
+    global SRC, ASOF, ASOF_SOURCE
     SRC = open_source()
+    _resolved = EA.resolve_asof(snapshot_meta=getattr(getattr(SRC, "snap", None), "meta", None),
+                                source_kind=SRC.kind, env=os.environ)
+    ASOF, ASOF_SOURCE = _resolved["asof"], _resolved["source"]
     print_header(SRC)
     cos = {r["ticker"]: r for r in SRC.companies() if r["ticker"] in TICKERS}
-    print(f"=== QUALITY TIER 1 HAND-CHECK · as-of {ASOF} · locked: {', '.join(TICKERS)} ===")
+    print(f"=== QUALITY TIER 1 HAND-CHECK · as-of {ASOF} (source={ASOF_SOURCE}) · locked: {', '.join(TICKERS)} ===")
     print(f"policy {Q.FORMULA_VERSION} · basis guard quality-v1.2 active")
     bad = 0
     for t in TICKERS:
