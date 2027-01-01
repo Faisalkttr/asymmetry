@@ -1,0 +1,57 @@
+"""Universe expectations diagnostic (R8): FY rev/margin/shares from snapshot,
+Dec31 prices Twelve Data batched, implied growth distribution. No ranking."""
+import os, sys, json, gzip, glob, urllib.request, time, collections
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from asymx.expectations import implied_growth
+
+comps = [json.loads(l) for l in gzip.open('snapshot_dl/companies.jsonl.gz', 'rt')]
+cik2ticker = {r[0]: r[1] for r in comps}
+best = {}
+for f in sorted(glob.glob('snapshot_dl/chunks/*.jsonl.gz')):
+    for l in gzip.open(f, 'rt'):
+        r = json.loads(l)
+        if r[1] not in cik2ticker: continue
+        t = cik2ticker[r[1]]
+        if r[10] == 'FY' and r[3] in ('RevenueFromContractWithCustomerExcludingAssessedTax', 'OperatingIncomeLoss'):
+            k = (t, r[3])
+            if k not in best or r[8] > best[k][8]: best[k] = r
+        if r[3] == 'EntityCommonStockSharesOutstanding':
+            k = (t, 'shares')
+            if k not in best or r[13] > best[k][13]: best[k] = r
+
+key = os.environ['TWELVEDATA_API_KEY']
+tickers = [r[1] for r in comps]
+prices = {}
+for i in range(0, len(tickers), 50):
+    batch = ','.join(tickers[i:i+50])
+    url = f"https://api.twelvedata.com/quote?symbol={batch}&apikey={key}"
+    try:
+        data = json.load(urllib.request.urlopen(url, timeout=60))
+    except Exception as e:
+        print('batch error', i, e); continue
+    if 'symbol' in data: data = {data['symbol']: data}
+    for sym, q in (data or {}).items():
+        if isinstance(q, dict) and q.get('close'):
+            prices[sym] = float(q['close'])
+    time.sleep(8)  # free tier rate limit
+print('prices', len(prices), 'of', len(tickers))
+
+stats = collections.Counter(); results = []
+for t in tickers:
+    rev = best.get((t, 'RevenueFromContractWithCustomerExcludingAssessedTax'))
+    op = best.get((t, 'OperatingIncomeLoss')); sh = best.get((t, 'shares'))
+    if not (rev and op and sh and t in prices):
+        stats['UNKNOWN_INPUT'] += 1; continue
+    margin = op[5] / rev[5] if rev[5] else None
+    r = implied_growth(prices[t] * sh[5], rev[5], margin, 0.30)
+    stats[r['status']] += 1
+    if r['status'] == 'OK':
+        results.append((t, round(r['implied_growth_5y'] * 100, 1)))
+results.sort(key=lambda x: x[1])
+print('EXPECTATIONS UNIVERSE REPORT')
+print(dict(stats))
+if results:
+    print('median_implied_pct', results[len(results)//2][1])
+    print('lowest10', results[:10])
+    print('highest10', results[-10:])
+json.dump({'stats': dict(stats), 'results': results}, open('expectations_universe.json', 'w'))
