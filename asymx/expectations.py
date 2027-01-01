@@ -1,0 +1,40 @@
+"""Expectations v0.1 (client R8): 5y reverse-DCF implied growth, offline diagnostic.
+Bounds -50%/+100% solver-search only; outside -> IMPLIED_GROWTH_OUTSIDE_SOLVER_BOUNDS.
+Capital intensity mandatory. No prob-weighted EV (Mode A prohibited)."""
+from __future__ import annotations
+
+BOUNDS = (-0.50, 1.00)
+
+def dcf_value(revenue0, growth, margin, reinvest_rate, discount=0.10, terminal_growth=0.025, years=5):
+    rev, pv = revenue0, 0.0
+    for t in range(1, years + 1):
+        rev *= (1 + growth)
+        fcf = rev * margin * (1 - reinvest_rate)
+        pv += fcf / (1 + discount) ** t
+    terminal = rev * (1 + terminal_growth) * margin * (1 - reinvest_rate) / (discount - terminal_growth)
+    return pv + terminal / (1 + discount) ** years
+
+def implied_growth(market_value, revenue0, margin, reinvest_rate, discount=0.10):
+    """Bisection solver. Returns dict, never clamps."""
+    if revenue0 is None or revenue0 <= 0 or margin is None or reinvest_rate is None:
+        return {"status": "UNKNOWN", "reason": "missing revenue/margin/capital intensity"}
+    lo, hi = BOUNDS
+    vlo = dcf_value(revenue0, lo, margin, reinvest_rate, discount)
+    vhi = dcf_value(revenue0, hi, margin, reinvest_rate, discount)
+    if not (vlo <= market_value <= vhi):
+        return {"status": "IMPLIED_GROWTH_OUTSIDE_SOLVER_BOUNDS",
+                "value_at_bounds": [vlo, vhi], "market_value": market_value}
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        if dcf_value(revenue0, mid, margin, reinvest_rate, discount) < market_value:
+            lo = mid
+        else:
+            hi = mid
+    return {"status": "OK", "implied_growth_5y": (lo + hi) / 2,
+            "assumptions": {"margin": margin, "reinvest_rate": reinvest_rate,
+                            "discount": discount, "years": 5, "policy": "expectations-v0.1"}}
+
+def expectation_gap(implied, defensible_growth):
+    if implied.get("status") != "OK" or defensible_growth is None:
+        return {"status": "UNKNOWN"}
+    return {"status": "OK", "gap_pp": (defensible_growth - implied["implied_growth_5y"]) * 100}
