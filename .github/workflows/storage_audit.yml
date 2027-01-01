@@ -3,15 +3,26 @@ on:
   workflow_dispatch:
 jobs:
   run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      EGRESS_BUDGET_MB: "250"
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/validate_compact.py | tee compact_report.txt
+      - run: python -u jobs/export_metadata.py | tee metadata_report.txt
         shell: bash
         env:
-          NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
-      - run: grep -q "COMPACT VALIDATION REPORT" compact_report.txt
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - run: grep -q "METADATA EXPORT REPORT" metadata_report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metadata_export
+          path: |
+            metadata_report.txt
+            metadata_export/**
+          retention-days: 30
