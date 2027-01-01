@@ -10,24 +10,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: facts_snapshot
-          run-id: 53095359954
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: snapshot_dl
-      - uses: actions/download-artifact@v4
-        with:
-          name: inactive_snapshot
-          run-id: 53112159671
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: inactive_dl
-      - run: |
-          ls snapshot_dl inactive_dl
-          python -u jobs/load_compact.py | tee compact_report.txt
+      - run: python -u jobs/validate_compact.py | tee compact_report.txt
         shell: bash
         env:
           NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
-          SNAPSHOT_DIR: snapshot_dl
-          INACTIVE_DIR: inactive_dl/inactive_snapshot
-      - run: grep -q "COMPACT LOAD REPORT" compact_report.txt
+      - run: grep -q "COMPACT VALIDATION REPORT" compact_report.txt
