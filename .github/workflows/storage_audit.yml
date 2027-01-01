@@ -14,4 +14,6 @@ jobs:
         shell: bash
         env:
           NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
+          SEC_UA: ${{ secrets.SEC_UA }}
+          NEON_PAUSED: ${{ vars.NEON_PAUSED }}
       - run: grep -q "DEC INGEST REPORT" dec_report.txt
