@@ -1,0 +1,40 @@
+name: delta_scoped_count
+on:
+  workflow_dispatch:
+    inputs:
+      delta_after:
+        description: "Filed after (YYYY-MM-DD, exclusive)"
+        required: true
+        default: "2026-12-17"
+      delta_cutoff:
+        description: "Filed on/before (YYYY-MM-DD, inclusive)"
+        required: true
+        default: "2026-12-31"
+jobs:
+  run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      EGRESS_BUDGET_MB: "5"
+      DELTA_AFTER: ${{ inputs.delta_after }}
+      DELTA_CUTOFF: ${{ inputs.delta_cutoff }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/delta_scoped_count.py | tee delta_scoped_count_report.txt
+        shell: bash
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - run: grep -q "DELTA SCOPED COUNT REPORT" delta_scoped_count_report.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: delta_scoped_count
+          path: |
+            delta_scoped_count_report.txt
+            delta_scoped_count.json
+          retention-days: 30
