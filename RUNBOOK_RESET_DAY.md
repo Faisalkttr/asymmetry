@@ -105,7 +105,7 @@ Wait for it to finish green. Open the artifact `scoped_count` and keep both file
 - `export_phases` = `core,dimensioned,quarantined` (or only `core` if the client approved core only; the budget must then fit core's ceiling)
 - `chunk_rows` = 10000, `resume_run_id` empty
 
-**Step 11: if it stops with exit code 4** (budget reached): do NOT raise the budget yourself. Verified chunks are kept. Ask the client for a further written approval, then rerun with the **same inputs plus** `resume_run_id` = the run id of the stopped run, a new `export_authorization_ref`, and the newly approved `export_budget_mb`.
+**Step 11: resuming an interrupted export.** Completed chunks are retained with per-chunk SHA-256 checksums. Re-dispatch `export_snapshot` with the same approval reference and budget plus `resume_run_id` = the stopped run. `check_resume_authorized` (`export_budget.py`) verifies the resume: **no fresh authorisation required** provided projected total stays within the approved budget and the reference is unchanged. A resume projected to exceed the budget (incl. exit code 4 at the ceiling), or presenting a different reference, is a new export: stop, report, obtain fresh written approval before any connection opens. Do NOT raise the budget yourself.
 
 **Step 12: when it finishes green, restore the pause immediately.** `NEON_PAUSED` = `true`. Read the Console transfer: **T2**. Record T0, T1, T2, T2 minus T1 (actual), and the manifest's estimate.
 
