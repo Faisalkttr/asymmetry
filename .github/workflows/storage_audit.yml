@@ -1,0 +1,29 @@
+name: storage_audit
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      EGRESS_BUDGET_MB: "5"
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -u jobs/storage_audit.py | tee storage_audit_report.txt
+        shell: bash
+        env:
+          NEON_DSN: ${{ secrets.NEON_DSN }}
+      - run: grep -q "STORAGE AUDIT REPORT" storage_audit_report.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: storage_audit
+          path: |
+            storage_audit_report.txt
+            storage_audit.json
+          retention-days: 30
