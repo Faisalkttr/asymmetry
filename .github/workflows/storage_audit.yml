@@ -14,16 +14,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -u jobs/storage_audit.py | tee storage_audit_report.txt
+      - run: python -u jobs/inventory_reconciliation.py | tee inventory_report.txt
         shell: bash
         env:
           NEON_DSN: ${{ secrets.NEON_DSN }}
-      - run: grep -q "STORAGE AUDIT REPORT" storage_audit_report.txt
+      - run: grep -q "INVENTORY RECONCILIATION REPORT" inventory_report.txt
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: storage_audit
+          name: inventory_reconciliation
           path: |
-            storage_audit_report.txt
-            storage_audit.json
+            inventory_report.txt
+            inventory_reconciliation.json
           retention-days: 30
