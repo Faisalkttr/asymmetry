@@ -9,6 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      PYTHONPATH: .
       NEON_PAUSED: ${{ vars.NEON_PAUSED }}
       NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
     steps:
