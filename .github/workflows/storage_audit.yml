@@ -2,41 +2,18 @@ name: storage_audit
 on:
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
 jobs:
   run:
+    if: ${{ vars.NEON_PAUSED != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
+    env:
+      NEON_PAUSED: ${{ vars.NEON_PAUSED }}
+      NEON_DSN_COMPACT: ${{ secrets.NEON_DSN_COMPACT }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - uses: actions/download-artifact@v4
-        with:
-          name: facts_snapshot
-          path: snapshot_dl
-          run-id: 53095359954
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: expectations_universe
-          path: .
-          run-id: 53224365820
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: pip install -r requirements.txt
-      - run: python -u jobs/expectations_universe.py | tee exp_report.txt
-        shell: bash
-        env:
-          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          TIINGO_TOKEN: ${{ secrets.TIINGO_TOKEN }}
-      - run: grep -q "EXPECTATIONS UNIVERSE REPORT" exp_report.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: expectations_universe
-          path: |
-            prices_cache.json
-            expectations_universe.json
-            exp_report.txt
-          if-no-files-found: ignore
+      - run: python -u jobs/fix_app_tables.py
