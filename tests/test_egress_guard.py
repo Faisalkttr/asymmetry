@@ -93,7 +93,7 @@ def test_unknown_db_workflow_must_be_classified():
     writers = {"daily", "weekly", "bootstrap", "backfill_quality_tags", "backfill_survival_tags",
                "backfill_sic", "archive_facts", "classify_duration", "quarantine_duration_defects", "quarantine_duration",
                "rebuild_quarterly", "repair_facts", "requalify", "coverage_screen", "golden_set",
-               "verify_idempotency"}
+               "verify_idempotency", "storage_audit"}
     base = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows")
     for f in glob.glob(os.path.join(base, "*.yml")):
         name = os.path.basename(f)[:-4]
