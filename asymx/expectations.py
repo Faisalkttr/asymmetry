@@ -57,3 +57,14 @@ def joint_robustness(market_value, revenue0, margin, actual_growth_pct):
                 if r["status"]!="OK": return "INDETERMINATE"
                 signs.add(actual_growth_pct - r["implied_growth_5y"]*100 > 0)
     return "ROBUST" if len(signs)==1 else "SENSITIVE"
+
+# v0.2 clarifications: reinvest_rate = fraction of operating profit reinvested
+# (FCF = revenue*margin*(1-reinvest_rate)); denominator operating profit.
+def robustness_report(market_value, revenue0, margin, actual_growth_pct, ev_status="EV_COMPLETE"):
+    gap = joint_robustness(market_value, revenue0, margin, actual_growth_pct)
+    if ev_status != "EV_COMPLETE" and gap == "ROBUST":
+        gap = "SENSITIVE"  # restricted EV cannot unrestricted ROBUST
+    return {"solver_robustness": "ROBUST" if gap != "INDETERMINATE" else "INDETERMINATE",
+            "expectation_gap_robustness": gap,
+            "reinvest_denominator": "operating_profit",
+            "ev_status": ev_status}
