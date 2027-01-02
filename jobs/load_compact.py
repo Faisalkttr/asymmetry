@@ -3,6 +3,8 @@ Env: NEON_DSN_COMPACT, SNAPSHOT_DIR, INACTIVE_DIR."""
 import os, sys, gzip, json, glob
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import psycopg
+from psycopg.rows import tuple_row
+from asymx import egress_guard as G
 
 DDL = """
 CREATE TABLE IF NOT EXISTS facts_raw(raw_fact_id BIGINT PRIMARY KEY,cik TEXT,taxonomy TEXT,
@@ -22,7 +24,7 @@ def load_chunks(cur, pattern):
     return n
 
 def main():
-    conn = psycopg.connect(os.environ["NEON_DSN_COMPACT"], autocommit=True)
+    conn = G.connect(os.environ["NEON_DSN_COMPACT"], row_factory=tuple_row, autocommit=True)
     conn.execute(DDL)
     cur = conn.cursor()
     existing = cur.execute("SELECT COUNT(*) FROM facts_raw").fetchone()[0]

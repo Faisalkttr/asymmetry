@@ -2,8 +2,10 @@
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import psycopg
+from psycopg.rows import tuple_row
+from asymx import egress_guard as G
 
-conn = psycopg.connect(os.environ["NEON_DSN_COMPACT"], autocommit=True)
+conn = G.connect(os.environ["NEON_DSN_COMPACT"], row_factory=tuple_row, autocommit=True)
 cur = conn.cursor()
 q = lambda sql: cur.execute(sql).fetchone()[0]
 print("COMPACT VALIDATION REPORT")

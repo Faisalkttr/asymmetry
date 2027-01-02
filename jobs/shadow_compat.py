@@ -4,10 +4,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from asymx.pit import facts_asof
 from asymx.facts_store import load_existing, context_hash
 import psycopg
+from psycopg.rows import tuple_row
+from asymx import egress_guard as G
 
 dsn = os.environ["NEON_DSN_COMPACT"]
 print("SHADOW COMPAT REPORT")
-conn = psycopg.connect(dsn, autocommit=True)
+conn = G.connect(dsn, row_factory=tuple_row, autocommit=True)
 cur = conn.cursor()
 for ticker in ["JAKK","ALOY","AMSC","KOPN","GYRE"]:
     row = cur.execute("SELECT cik FROM companies WHERE ticker=%s", (ticker,)).fetchone()

@@ -2,9 +2,11 @@
 import os, sys, gzip, json, hashlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import psycopg
+from psycopg.rows import tuple_row
+from asymx import egress_guard as G
 from asymx.snapshot import FACT_COLUMNS, _enc
 
-conn = psycopg.connect(os.environ["NEON_DSN_COMPACT"], autocommit=True)
+conn = G.connect(os.environ["NEON_DSN_COMPACT"], row_factory=tuple_row, autocommit=True)
 cur = conn.cursor()
 rows = cur.execute(f"""SELECT {','.join(FACT_COLUMNS)} FROM facts_raw
   WHERE filed_at>'2026-12-17' AND filed_at<='2026-12-31' ORDER BY raw_fact_id""").fetchall()

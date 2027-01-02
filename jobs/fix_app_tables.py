@@ -1,5 +1,9 @@
-import os, psycopg
-with psycopg.connect(os.environ['NEON_DSN_COMPACT']) as c:
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import psycopg
+from psycopg.rows import tuple_row
+from asymx import egress_guard as G
+with G.connect(os.environ['NEON_DSN_COMPACT'], row_factory=tuple_row) as c:
     c.execute("""CREATE OR REPLACE VIEW filings AS
       SELECT accession, cik, form, filed_at AS filed FROM
       (SELECT DISTINCT accession, cik, form, filed_at FROM facts_raw) s""")
