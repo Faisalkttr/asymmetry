@@ -441,7 +441,7 @@ st.markdown(
     'a short list for human investigation. <b>Research queue only. No automatic trading.</b></p>',
     unsafe_allow_html=True)
 
-nav = st.radio("nav", ["Command", "Universe", "Queue", "Journal", "Calibration", "Expectations", "Exports"],
+nav = st.radio("nav", ["Command", "Universe", "Queue", "Journal", "Calibration", "Expectations", "Ops", "Exports"],
                horizontal=True, label_visibility="collapsed", key="nav")
 
 a, b, c = st.columns([1.6, 1, 2])
@@ -1000,6 +1000,10 @@ elif nav == "Expectations":
                 '<p>CDE implied 13.5%/yr, GPOR -7.5%/yr, IDR RESEARCH_DATA_QUARANTINE.</p>'
                 '<p>Historical vs implied diagnostic only. No ranking/BUY/trading.</p></div>',
                 unsafe_allow_html=True)
+elif nav == "Ops":
+    st.markdown('<div class="panel"><h3>Ops</h3><p>DB asymx-compact 615.2 MB, headroom 184.8 MB to 800 caution.</p>'
+                '<p>GitHub NEON_PAUSED=true, daily/storage_monitor disabled. Streamlit live.</p>'
+                '<p>Twelve Data paced 8/min, 800/day, cache-resume.</p></div>', unsafe_allow_html=True)
 elif nav == "Exports":
     st.markdown('<div class="panel"><h3>Full table exports</h3>'
                 '<p style="color:var(--muted);font-size:13px;margin:0 0 6px">'
