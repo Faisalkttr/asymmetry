@@ -12,7 +12,7 @@ for f in sorted(glob.glob('snapshot_dl/chunks/*.jsonl.gz')):
         r = json.loads(l)
         if r[1] not in cik2ticker: continue
         t = cik2ticker[r[1]]
-        if r[10] == 'FY' and r[3] in ('RevenueFromContractWithCustomerExcludingAssessedTax', 'OperatingIncomeLoss'):
+        if r[10] == 'FY' and r[3] in ('RevenueFromContractWithCustomerExcludingAssessedTax','RevenueFromContractWithCustomerIncludingAssessedTax','SalesRevenueNet','Revenues','OperatingIncomeLoss'):
             k = (t, r[3])
             if k not in best or r[8] > best[k][8]: best[k] = r
         if r[3] == 'EntityCommonStockSharesOutstanding':
@@ -51,7 +51,7 @@ print('prices', len(prices), 'of', len(tickers_all))
 
 stats = collections.Counter(); results = []
 for t in tickers_all:
-    rev = best.get((t, 'RevenueFromContractWithCustomerExcludingAssessedTax'))
+    rev = next((best.get((t,tag)) for tag in ('RevenueFromContractWithCustomerExcludingAssessedTax','RevenueFromContractWithCustomerIncludingAssessedTax','SalesRevenueNet','Revenues') if best.get((t,tag))), None)
     op = best.get((t, 'OperatingIncomeLoss')); sh = best.get((t, 'shares'))
     if not (rev and op and sh and t in prices):
         stats['UNKNOWN_INPUT'] += 1; continue
