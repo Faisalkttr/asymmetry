@@ -38,3 +38,22 @@ def expectation_gap(implied, defensible_growth):
     if implied.get("status") != "OK" or defensible_growth is None:
         return {"status": "UNKNOWN"}
     return {"status": "OK", "gap_pp": (defensible_growth - implied["implied_growth_5y"]) * 100}
+
+def fcff(nopat, depreciation, capex, delta_nwc):
+    return nopat + depreciation - capex - delta_nwc
+
+def ev_state(mcap, debt, cash, fresh=True):
+    if mcap is None: return {"status":"EV_UNKNOWN"}
+    if debt is None or cash is None or not fresh:
+        return {"status":"EV_RESTRICTED","ev":mcap+(debt or 0)-(cash or 0)}
+    return {"status":"EV_COMPLETE","ev":mcap+debt-cash}
+
+def joint_robustness(market_value, revenue0, margin, actual_growth_pct):
+    signs=set()
+    for disc in (0.08,0.10,0.12):
+        for reinvest in (0.15,0.30,0.50):
+            for m in (margin*0.8, margin, margin*1.2):
+                r=implied_growth(market_value,revenue0,m,reinvest,disc)
+                if r["status"]!="OK": return "INDETERMINATE"
+                signs.add(actual_growth_pct - r["implied_growth_5y"]*100 > 0)
+    return "ROBUST" if len(signs)==1 else "SENSITIVE"
