@@ -68,3 +68,8 @@ def robustness_report(market_value, revenue0, margin, actual_growth_pct, ev_stat
             "expectation_gap_robustness": gap,
             "reinvest_denominator": "operating_profit",
             "ev_status": ev_status}
+
+def reinvestment_rate(capex, depreciation, delta_nwc, nopat):
+    """(CapEx-D&A+dNWC)/NOPAT; negative NOPAT -> None direct modelling."""
+    if nopat is None or nopat <= 0: return None
+    return (capex - depreciation + delta_nwc) / nopat
