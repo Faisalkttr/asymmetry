@@ -73,3 +73,9 @@ def reinvestment_rate(capex, depreciation, delta_nwc, nopat):
     """(CapEx-D&A+dNWC)/NOPAT; negative NOPAT -> None direct modelling."""
     if nopat is None or nopat <= 0: return None
     return (capex - depreciation + delta_nwc) / nopat
+
+def ev_reconciled(mcap, debt, cash, lease=0, lease_in_debt=False):
+    if mcap is None: return {"status":"EV_UNKNOWN"}
+    add_lease = 0 if lease_in_debt else (lease or 0)
+    return {"status":"EV_COMPLETE","ev":mcap+(debt or 0)+add_lease-(cash or 0),
+            "lease_added":add_lease}
