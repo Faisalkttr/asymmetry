@@ -18,6 +18,12 @@ jobs:
           path: snapshot_dl
           run-id: 53095359954
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: expectations_universe
+          path: .
+          run-id: 53224365820
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: pip install -r requirements.txt
       - run: python -u jobs/expectations_universe.py | tee exp_report.txt
         shell: bash
